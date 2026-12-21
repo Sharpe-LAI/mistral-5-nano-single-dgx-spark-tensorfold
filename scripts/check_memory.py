@@ -29,12 +29,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / "model-config.env"
 
 # Candidate configurations: (context, parallel, prompt_cache_gib, drafts).
+# The KV cache scales with context * parallel, so higher parallelism leaves less
+# room for context. Contexts are swept per parallel level (x1..x4) to expose that
+# tradeoff and show the largest context that still fits at each concurrency.
+_PROMPT_CACHE_GIB = 16.0
+_DRAFTS = "mtp"
+_CONTEXTS_BY_PARALLEL = {
+    1: (1048576, 524288, 262144, 131072, 65536),
+    2: (524288, 262144, 131072),
+    3: (262144, 131072),
+    4: (262144, 131072, 65536),
+}
 CONFIGS_TO_CHECK = [
-    (1048576, 1, 16.0, "mtp"),
-    (524288, 1, 16.0, "mtp"),
-    (262144, 1, 16.0, "mtp"),
-    (131072, 1, 16.0, "mtp"),
-    (65536, 1, 16.0, "mtp"),
+    (context, parallel, _PROMPT_CACHE_GIB, _DRAFTS)
+    for parallel in sorted(_CONTEXTS_BY_PARALLEL)
+    for context in _CONTEXTS_BY_PARALLEL[parallel]
 ]
 
 
@@ -121,7 +130,11 @@ def main() -> int:
 
     use_color = sys.stdout.isatty()
     fitting = [r for r in results if r["fits"]]
-    recommended = max(fitting, key=lambda r: r["context"]) if fitting else None
+    # Recommend the largest context that fits; among equal contexts prefer the
+    # lowest concurrency (the memory-efficient default).
+    recommended = (
+        min(fitting, key=lambda r: (-r["context"], r["parallel"])) if fitting else None
+    )
 
     print("Mistral 5 Nano memory fit check")
     print(f"Target memory: {args.target_gb:g} GB")
