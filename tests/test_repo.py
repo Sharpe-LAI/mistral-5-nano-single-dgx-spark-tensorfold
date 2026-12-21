@@ -68,6 +68,7 @@ def make_complete_model_cache(root: Path, revision: str) -> Path:
 class RepositoryTests(unittest.TestCase):
     def test_required_files(self) -> None:
         required = [
+            "CHANGELOG.md",
             "Dockerfile",
             "README.md",
             "model-config.env.example",
