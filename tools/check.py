@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check greedy drafted/serial parity against a running server.
 
-Usage: python3 tools/check.py --url http://127.0.0.1:8888 --drafted
+Usage: python3 tools/check.py --url http://127.0.0.1:18300 --drafted
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def post(base: str, model: str, draft: bool, max_tokens: int, api_key: str | Non
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default=os.environ.get("API_URL", "http://127.0.0.1:8888"))
+    parser.add_argument("--url", default=os.environ.get("API_URL", "http://127.0.0.1:18300"))
     parser.add_argument("--model", required=True)
     parser.add_argument("--max-tokens", type=int, default=64)
     parser.add_argument("--drafted", action="store_true", help="Also compare a drafted reply with draft:false")

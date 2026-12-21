@@ -35,7 +35,7 @@ def post_json(url: str, payload: dict, api_key: str | None = None) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default=os.environ.get("API_URL", "http://127.0.0.1:8888"))
+    parser.add_argument("--url", default=os.environ.get("API_URL", "http://127.0.0.1:18300"))
     parser.add_argument("--model", default=None)
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("--api-key", default=os.environ.get("TENSORFOLD_API_KEY"))

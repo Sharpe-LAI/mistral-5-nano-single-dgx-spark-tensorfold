@@ -17,9 +17,17 @@ api_host="$HOST"
 [[ "$api_host" == "0.0.0.0" || "$api_host" == "::" ]] && api_host=127.0.0.1
 [[ "$api_host" == *:* ]] && api_host="[$api_host]"
 url="http://$api_host:$PORT"
-if command -v curl >/dev/null 2>&1 && curl -sf --max-time 5 "$url/health" >/dev/null 2>&1; then
+auth=()
+_api_key="${TENSORFOLD_API_KEY:-}"
+if [[ -z "$_api_key" && -s "$API_KEY_FILE" ]]; then
+  IFS= read -r _api_key < "$API_KEY_FILE" || true
+fi
+if [[ -n "$_api_key" ]]; then
+  auth=(-H "Authorization: Bearer $_api_key")
+fi
+if command -v curl >/dev/null 2>&1 && curl -sf --max-time 5 "${auth[@]}" "$url/health" >/dev/null 2>&1; then
   log "HTTP health: OK ($url/health)"
-  curl -sf --max-time 5 "$url/v1/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("Models:", ", ".join(m["id"] for m in d.get("data", [])))' || true
+  curl -sf --max-time 5 "${auth[@]}" "$url/v1/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("Models:", ", ".join(m["id"] for m in d.get("data", [])))' || true
 else
   log "HTTP health: not ready ($url/health)"
 fi

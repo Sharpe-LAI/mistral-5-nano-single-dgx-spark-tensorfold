@@ -1,4 +1,5 @@
 .env
+model-config.env
 __pycache__/
 *.py[cod]
 *.log

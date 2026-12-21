@@ -4,9 +4,10 @@ An all-in-one recipe for serving the official **Mistral 5 Nano** open-weight che
 `mistralai/NemoChonk-Nano-95B-A7B-Preview`, on a single NVIDIA DGX Spark or GX10 (GB10,
 SM12.1, 128 GB unified memory) with the dedicated TensorFold NemoChonk CUDA server.
 
-The repository contains the Docker build, Hugging Face download logic, safe defaults,
-start/stop/status scripts, an OpenAI-compatible API smoke test, and offline validation.
-All model weights are downloaded at runtime; no weights are stored in Git.
+The repository contains the Docker build, Hugging Face download logic, a separate
+model-configuration file, start/stop/status scripts, an OpenAI-compatible API smoke test,
+and offline validation. All model weights are downloaded at runtime; no weights are stored
+in Git.
 
 > **Compatibility note:** Mistral's official model card recommends Mistral's vLLM fork.
 > This recipe instead uses TensorFold's dedicated `tensorfold-nemochonk` source build at
@@ -37,11 +38,79 @@ DRY_RUN=1 ./start.sh
 ./stop.sh
 ```
 
-The default API is **loopback only** at `http://127.0.0.1:8888/v1`, with model id
-`nemochonk-nano-95b`. The first build can take a long time because it compiles the
-SM12.1 CUDA kernels. The checkpoint is approximately 59 GiB on disk.
+The default API listens on `0.0.0.0:18300`, so it is reachable at
+`http://<spark-address>:18300/v1` **when the API key is supplied**. The local health check
+uses `http://127.0.0.1:18300`. The first build can take a long time because it compiles
+the SM12.1 CUDA kernels. The checkpoint is approximately 59 GiB on disk.
 
-## Start arguments and defaults
+## Model configuration file
+
+Edit **`model-config.env`** to change the model and serving settings. It is gitignored
+because it can contain an API key. A tracked template is available at
+**`model-config.env.example`**; copy it if you want a fresh configuration.
+
+```bash
+cp model-config.env.example model-config.env
+# Edit model-config.env, then restart:
+./start.sh restart
+```
+
+Configuration precedence is:
+
+1. Environment variables, such as `PORT=19000 ./start.sh`.
+2. `model-config.env` in the repository.
+3. Built-in defaults in `scripts/config.sh`.
+
+If `model-config.env` is absent, `.env` is used as a legacy fallback. You can also select
+another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
+
+### Current defaults
+
+| Setting | Default | Explanation / other options |
+|---|---|---|
+| `MODEL_ID` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Official Mistral 5 Nano checkpoint on Hugging Face. |
+| `MODEL_REVISION` | `734979ee6f2e51b194a223139ce58b00f7a6dde2` | Pinned checkpoint snapshot. Set empty to follow the cached `main` ref. |
+| `DRAFTS` | `mtp` | `mtp`: built-in MTP; `0`: no drafting; `dflash2`: experimental external drafter. |
+| `DRAFTER_ID` | `TensorFold/NemoChonk-Nano-95B-A7B-DFlash2` | Used only with `DRAFTS=dflash2`. |
+| `DRAFTER_REVISION` | `58774b4a72a121a0ed1dfdb33de1504649b11a3f` | Pinned DFlash2 snapshot. |
+| `HOST` | `0.0.0.0` | Listen on all interfaces. A non-loopback bind requires an API key. Use `127.0.0.1` for local-only access. |
+| `PORT` | `18300` | HTTP API port. |
+| `SERVED_NAME` | `nemochonk-nano-95b` | Model id advertised by the OpenAI-compatible API. |
+| `CONTEXT` | `1048576` | Prompt-plus-reply token window. Allowed range: 1–1048576. Lower it to reduce memory use. |
+| `PARALLEL` | `1` | Concurrent streams. Allowed range: 1–8; more streams increase memory and contention. |
+| `PROMPT_CACHE_GIB` | `16` | Prompt-cache budget in GiB; must be a non-negative number. |
+| `MAX_TOKENS` | `32768` | Default completion-token limit; request-level values can override it. |
+| `TEMPERATURE` | `1.0` | Default sampling temperature; `0` is greedy. |
+| `TOP_P` | `1.0` | Default nucleus-sampling value. |
+| `TOP_K` | `0` | Default top-k value; `0` disables top-k limiting. |
+| `TENSORFOLD_API_KEY` | empty | API key. Leave empty to generate one on the first real start, or set a strong key manually. |
+| `API_KEY_FILE` | `$HOME/.local/state/nemochonk-nano-tf/api_key` | File used for an automatically generated key; created with mode `600`. |
+| `AUTO_GENERATE_API_KEY` | `1` | `1` generates a missing key for a non-loopback bind; `0` requires you to configure one. |
+| `TENSORFOLD_MEMORY_RESERVE_GIB` | `8` | Memory reserve passed to TensorFold. |
+| `TF_NEMOCHONK_GRAPHS` | `1` | Enable TensorFold CUDA graph capture. |
+| `TF_NEMOCHONK_SHORTLIST` | `1` | Enable the draft shortlist. |
+| `TF_NEMOCHONK_MTP` | `1` | Enable the checkpoint's built-in MTP path. |
+| `WAIT_TIMEOUT` | `1800` | Health-check timeout in seconds. |
+| `STOP_TIMEOUT` | `30` | Graceful container-stop timeout in seconds. |
+| `FOREGROUND` | `0` | `1` follows container logs and exits with the server. |
+| `DRY_RUN` | `0` | `1` prints the Docker command without building, downloading, stopping, or starting. |
+| `PREPARE` | `auto` | `0` skips image/model preparation; any other value runs the idempotent prepare script. |
+| `MEM_CHECK` | `1` | `1` performs the host memory preflight; `0` bypasses only that check. |
+| `MEM_NEED_GIB` | `90` | Estimated host memory needed by the preflight. Adjust for your workload. |
+| `HF_CACHE` | `$HOME/.cache/huggingface` | Hugging Face cache mounted read-only into the container. |
+| `KERNEL_CACHE` | `$HOME/.cache/tensorfold-nemochonk` | CUDA kernel-cache directory mounted at `/cache`. |
+| `STATE_DIR` | `$HOME/.local/state/nemochonk-nano-tf` | Locks, generated API key, and runtime state. |
+| `LOG_DIR` | `$HOME/.cache/tensorfold-nemochonk/logs` | Archived container logs. |
+| `CONTAINER_NAME` | `nemochonk-nano-tf` | Docker container name. |
+| `IMAGE` | `tensorfold-nemochonk:main-dcb3079-sm121` | Docker image name; normally leave unchanged. |
+| `TF_REF` / `TF_SM` | `dcb30798…` / `121` | Pinned TensorFold source commit and CUDA architecture. |
+| `BASE_IMAGE` | `nvcr.io/nvidia/pytorch:26.07-py3` | NVIDIA base image for the Docker build. |
+
+The full model window and one stream are the requested defaults. If the Spark runs out of
+memory, lower `CONTEXT`, `PROMPT_CACHE_GIB`, or both. `MEM_CHECK=0` does not make an
+unfitting configuration safe.
+
+## Start arguments
 
 Extra arguments are forwarded to `tensorfold-nemochonk serve` after the defaults, so
 later values take precedence:
@@ -55,33 +124,31 @@ FOREGROUND=1 ./start.sh                     # follow logs in the foreground
 DRY_RUN=1 ./start.sh --context 65536        # print the Docker command only
 ```
 
-Defaults are defined in `scripts/config.sh` and can be overridden in `.env` (copy
-`.env.example` first) or with environment variables. Environment variables win over
-`.env`.
+## API key and client access
 
-| Setting | Default | Meaning |
-|---|---:|---|
-| `MODEL_ID` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Official Hugging Face checkpoint |
-| `MODEL_REVISION` | `734979ee6f2e51b194a223139ce58b00f7a6dde2` | Pinned checkpoint snapshot |
-| `DRAFTS` | `mtp` | `mtp`, `0`, or experimental `dflash2` |
-| `HOST` | `127.0.0.1` | Loopback unless an API key is configured |
-| `PORT` | `8888` | HTTP API port |
-| `SERVED_NAME` | `nemochonk-nano-95b` | OpenAI model id |
-| `CONTEXT` | `131072` | Prompt-plus-reply token window; maximum 1048576 |
-| `PARALLEL` | `4` | Concurrent streams, 1–8 |
-| `PROMPT_CACHE_GIB` | `16` | Prompt-cache budget in GiB |
-| `MAX_TOKENS` | `32768` | Default completion-token limit |
-| `TEMPERATURE` | `1.0` | Default sampling temperature |
-| `TOP_P` | `1.0` | Default nucleus sampling value |
-| `TOP_K` | `0` | Default top-k value |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | `8` | Memory reserve passed to TensorFold |
-| `WAIT_TIMEOUT` | `1800` | Health-check timeout in seconds |
-| `STOP_TIMEOUT` | `30` | Graceful container-stop timeout |
+For the default `HOST=0.0.0.0`, a key is mandatory. If `TENSORFOLD_API_KEY` is empty,
+the first real `./start.sh` generates a random key with Python's `secrets` module and
+stores it in `API_KEY_FILE` with mode `600`. The key is not printed by the script.
+You can instead put a strong key directly in `model-config.env` or the environment.
 
-The checkpoint also supports a 1M-token window, but a larger window increases memory
-pressure. Lower `CONTEXT`, `PARALLEL`, or `PROMPT_CACHE_GIB` if the Spark runs out of
-memory. `MEM_CHECK=0` bypasses the host memory preflight only; it does not make an
-unfitting configuration safe.
+Clients must send the key as a bearer token:
+
+```bash
+curl -s http://127.0.0.1:18300/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <your-api-key>' \
+  -d '{
+    "model": "nemochonk-nano-95b",
+    "messages": [{"role": "user", "content": "Write a Python fibonacci function."}],
+    "max_tokens": 512,
+    "temperature": 1.0,
+    "top_p": 1.0
+  }'
+```
+
+For an OpenAI client, use `http://<spark-address>:18300/v1` as `base_url`, the model id
+`nemochonk-nano-95b`, and the same bearer key. For local-only access, set `HOST=127.0.0.1`
+in `model-config.env` and restart.
 
 ## Docker preparation separately
 
@@ -98,25 +165,6 @@ The Dockerfile uses `nvcr.io/nvidia/pytorch:26.07-py3` as its base and builds
 The grammar library and notices come from the SHA-256-verified official TensorFold
 v1.4.7 linux-aarch64 release archive. The image does not contain model weights.
 
-## API example
-
-```bash
-curl -s http://127.0.0.1:8888/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "model": "nemochonk-nano-95b",
-    "messages": [{"role": "user", "content": "Write a Python fibonacci function."}],
-    "max_tokens": 512,
-    "temperature": 1.0,
-    "top_p": 1.0
-  }'
-```
-
-Use `http://<spark-address>:8888/v1` as the OpenAI `base_url` only after explicitly
-configuring LAN access. For a non-loopback bind, both `HOST=0.0.0.0` and a strong
-`TENSORFOLD_API_KEY` are required; otherwise `start.sh` refuses to expose the API.
-Pass the key to clients as a bearer token.
-
 ## Validation
 
 Offline checks do not need Docker, a GPU, or model downloads:
@@ -125,11 +173,11 @@ Offline checks do not need Docker, a GPU, or model downloads:
 python3 -m unittest discover -s tests -v
 ```
 
-Against a running server:
+Against a running server (add `--api-key <your-api-key>` when required):
 
 ```bash
-python3 tools/smoke.py --url http://127.0.0.1:8888
-python3 tools/check.py --url http://127.0.0.1:8888 \
+python3 tools/smoke.py --url http://127.0.0.1:18300
+python3 tools/check.py --url http://127.0.0.1:18300 \
   --model nemochonk-nano-95b --drafted
 ```
 
@@ -153,7 +201,7 @@ docker logs -f nemochonk-nano-tf
 - **Build or download fails:** check network access, the pinned revisions, and free disk.
 - **Server exits during loading:** inspect the last 40 log lines and available memory.
 - **Port already in use:** choose another `PORT` or stop the other service.
-- **Non-loopback access is rejected:** configure `TENSORFOLD_API_KEY` as described above.
+- **API authentication fails:** check `TENSORFOLD_API_KEY` and the generated `API_KEY_FILE`.
 - **DFlash2 is slow or fails:** it is experimental; use the default `DRAFTS=mtp` or
   `DRAFTS=0` while diagnosing the dedicated engine build.
 
