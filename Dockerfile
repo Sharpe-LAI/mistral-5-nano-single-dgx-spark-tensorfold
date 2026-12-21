@@ -11,9 +11,9 @@ ARG ZIG_SHA256
 ARG TF_SM
 ARG TF_RELEASE_URL
 ARG TF_RELEASE_AARCH64_SHA256
-# Optional cap on parallel build steps. Docker Desktop on macOS often caps the
-# build VM at a few GiB; the CUDA compile can exhaust it. prepare.sh sets this
-# to 1 on macOS; when unset, zig uses all cores.
+# Optional cap on concurrent build jobs, passed to zig as -j<N>. Docker Desktop
+# on macOS often caps the build VM at a few GiB; the CUDA compile can exhaust
+# it. prepare.sh sets this to 1 on macOS; when unset, zig uses all cores.
 ARG TF_BUILD_JOBS
 
 RUN set -eux; \
@@ -38,7 +38,7 @@ RUN set -eux; \
       -Dnemochonk-nvcc=/usr/local/cuda/bin/nvcc \
       -Dnemochonk-sm="${TF_SM}" \
       -Doptimize=fast \
-      ${TF_BUILD_JOBS:+--jobs "$TF_BUILD_JOBS"} \
+      ${TF_BUILD_JOBS:+-j${TF_BUILD_JOBS}} \
       --prefix /opt/tensorfold/native
 
 # The dedicated server needs the grammar library and notices from the matching
