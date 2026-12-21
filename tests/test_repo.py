@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -44,6 +45,8 @@ class RepositoryTests(unittest.TestCase):
             "scripts/config.sh",
             "scripts/prepare.sh",
             "scripts/prepare-offline.sh",
+            "scripts/offline_bundle.py",
+            "scripts/use-offline.sh",
             "scripts/validate_checkpoint.py",
             "tools/smoke.py",
             "tools/check.py",
@@ -60,6 +63,7 @@ class RepositoryTests(unittest.TestCase):
             "scripts/config.sh",
             "scripts/prepare.sh",
             "scripts/prepare-offline.sh",
+            "scripts/use-offline.sh",
         ]
         for name in scripts:
             with self.subTest(script=name):
@@ -70,6 +74,7 @@ class RepositoryTests(unittest.TestCase):
             "tools/smoke.py",
             "tools/check.py",
             "tools/benchmark.py",
+            "scripts/offline_bundle.py",
             "scripts/validate_checkpoint.py",
             "tests/test_repo.py",
         ]:
@@ -158,58 +163,65 @@ class RepositoryTests(unittest.TestCase):
             self.assertNotEqual(empty.returncode, 0)
             self.assertIn("empty file", empty.stderr)
 
-    def test_offline_prepare_validates_local_model(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
-            snapshot = (
-                Path(tmp)
-                / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots"
-                / revision
-            )
-            snapshot.mkdir(parents=True)
-            (snapshot / "params.json").write_text("{}", encoding="utf-8")
-            (snapshot / "tekken.json").write_text("{}", encoding="utf-8")
-            (snapshot / "model.safetensors").write_bytes(b"weights")
-            (snapshot / "consolidated.safetensors.index.json").write_text(
-                json.dumps({"weight_map": {"tensor": "model.safetensors"}}),
-                encoding="utf-8",
-            )
-            env = os.environ.copy()
-            env.update(
-                {
-                    "HF_CACHE": tmp,
-                    "MODEL_CONFIG": str(ROOT / "model-config.env"),
-                    "MODEL_REVISION": revision,
-                    "DRAFTS": "mtp",
-                    "HF_HUB_OFFLINE": "0",
-                }
-            )
-            command = [str(ROOT / "scripts/prepare-offline.sh"), "--validate-only"]
-            complete = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-            self.assertEqual(complete.returncode, 0, complete.stderr)
-            self.assertIn("Offline model validation complete", complete.stdout)
-
-            (snapshot / "model.safetensors").unlink()
-            missing = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("missing file", missing.stderr)
-
-    def test_offline_prepare_loads_local_image_archive(self) -> None:
+    def test_offline_bundle_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
-            snapshot = (
-                root / "hf/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots" / revision
-            )
+            cache = root / "hf"
+            repository = cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview"
+            snapshot = repository / "snapshots" / revision
             snapshot.mkdir(parents=True)
+            (repository / "blobs").mkdir()
+            (repository / "blobs" / "dummy.blob").write_bytes(b"blob")
             (snapshot / "params.json").write_text("{}", encoding="utf-8")
             (snapshot / "tekken.json").write_text("{}", encoding="utf-8")
             (snapshot / "model.safetensors").write_bytes(b"weights")
             (snapshot / "consolidated.safetensors.index.json").write_text(
                 json.dumps({"weight_map": {"tensor": "model.safetensors"}}), encoding="utf-8"
             )
-            archive = root / "image.tar"
-            archive.write_bytes(b"fake image archive")
+            image_archive = root / "image.tar"
+            image_archive.write_bytes(b"fake image archive")
+            bundle = root / "offline.tar.gz"
+            created = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/offline_bundle.py"),
+                    "create",
+                    "--hf-cache",
+                    str(cache),
+                    "--model-id",
+                    "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+                    "--model-revision",
+                    revision,
+                    "--drafter-id",
+                    "TensorFold/NemoChonk-Nano-95B-A7B-DFlash2",
+                    "--drafter-revision",
+                    "58774b4a72a121a0ed1dfdb33de1504649b11a3f",
+                    "--drafts",
+                    "mtp",
+                    "--image",
+                    "test-image:latest",
+                    "--tf-ref",
+                    "dcb30798b53d3b49da5f5bf829f9460ad80c9dcc",
+                    "--tf-sm",
+                    "121",
+                    "--image-archive",
+                    str(image_archive),
+                    "--output",
+                    str(bundle),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(created.returncode, 0, created.stderr)
+            self.assertEqual(bundle.read_bytes()[:2], b"\x1f\x8b")
+            with tarfile.open(bundle, "r:gz") as archive:
+                names = archive.getnames()
+            self.assertIn("bundle.json", names)
+            self.assertIn("image.tar", names)
+            self.assertTrue(any(name.endswith("/params.json") for name in names))
+
             bin_dir = root / "bin"
             bin_dir.mkdir()
             fake_docker = bin_dir / "docker"
@@ -218,7 +230,6 @@ class RepositoryTests(unittest.TestCase):
 import os
 from pathlib import Path
 import sys
-
 args = sys.argv[1:]
 marker = Path(os.environ["FAKE_DOCKER_MARKER"])
 if args[:2] == ["image", "inspect"]:
@@ -235,7 +246,6 @@ if args and args[0] == "load":
     if not archive.is_file():
         raise SystemExit(1)
     marker.write_text("loaded", encoding="utf-8")
-    print("Loaded image from local archive")
     raise SystemExit(0)
 raise SystemExit(1)
 ''',
@@ -246,23 +256,27 @@ raise SystemExit(1)
             env.update(
                 {
                     "PATH": str(bin_dir) + os.pathsep + env["PATH"],
-                    "HF_CACHE": str(root / "hf"),
-                    "MODEL_CONFIG": str(ROOT / "model-config.env"),
-                    "MODEL_REVISION": revision,
-                    "DRAFTS": "mtp",
                     "FAKE_DOCKER_MARKER": str(root / "docker-loaded"),
                 }
             )
+            work_dir = root / "work"
             result = subprocess.run(
-                [str(ROOT / "scripts/prepare-offline.sh"), "--image-archive", str(archive)],
+                [
+                    str(ROOT / "scripts/use-offline.sh"),
+                    "--bundle",
+                    str(bundle),
+                    "--work-dir",
+                    str(work_dir),
+                    "--prepare-only",
+                ],
                 cwd=ROOT,
                 env=env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Offline image is ready", result.stdout)
-            self.assertIn("HF_HUB_OFFLINE=1 PREPARE=0", result.stdout)
+            self.assertIn("Offline model and image are ready", result.stdout)
+            self.assertTrue((work_dir / "offline.env").is_file())
             self.assertTrue((root / "docker-loaded").exists())
 
     def test_alternate_model_config(self) -> None:
