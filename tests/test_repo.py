@@ -648,6 +648,75 @@ raise SystemExit(1)
         # The cache sweep must not change the recommendation away from the default.
         self.assertIn("Recommended: 1M context, x1, 16 GiB cache", result.stdout)
 
+    def test_check_memory_existing_config_per_setting_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "model-config.env"
+            config_path.write_text(
+                "# my config\nCONTEXT=262144\nPARALLEL=1\nPROMPT_CACHE_GIB=16\nDRAFTS=mtp\nOTHER=keep\n",
+                encoding="utf-8",
+            )
+            # Only CONTEXT differs from the recommendation; declining leaves it be.
+            declined = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/check_memory.py"),
+                    "--config-path",
+                    str(config_path),
+                ],
+                cwd=ROOT,
+                input="n\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(declined.returncode, 0, declined.stderr)
+            self.assertIn("Replace CONTEXT=262144 with CONTEXT=1048576?", declined.stdout)
+            self.assertIn("No changes were written.", declined.stdout)
+            self.assertIn("CONTEXT=262144", config_path.read_text(encoding="utf-8"))
+
+            # Accepting updates only CONTEXT and preserves comments/other settings.
+            accepted = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/check_memory.py"),
+                    "--config-path",
+                    str(config_path),
+                ],
+                cwd=ROOT,
+                input="y\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertIn("Updated", accepted.stdout)
+            content = config_path.read_text(encoding="utf-8")
+            self.assertIn("CONTEXT=1048576", content)
+            self.assertIn("OTHER=keep", content)
+            self.assertIn("# my config", content)
+
+    def test_check_memory_existing_config_write_merges(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "model-config.env"
+            config_path.write_text("# keep\nCONTEXT=262144\nPARALLEL=2\n", encoding="utf-8")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/check_memory.py"),
+                    "--config-path",
+                    str(config_path),
+                    "--write",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            content = config_path.read_text(encoding="utf-8")
+            self.assertIn("CONTEXT=1048576", content)
+            self.assertIn("PARALLEL=1", content)
+            self.assertIn("PROMPT_CACHE_GIB=16", content)
+            self.assertIn("DRAFTS=mtp", content)
+            self.assertIn("# keep", content)
+
     def test_check_memory_json_output(self) -> None:
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/check_memory.py"), "--json", "--no-prompt"],
