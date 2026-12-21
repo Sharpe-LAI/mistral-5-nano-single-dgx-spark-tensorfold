@@ -217,6 +217,11 @@ If neither the `hf` CLI nor Python `huggingface_hub` is installed, `prepare.sh` 
 supports resumable `.part` downloads and writes the HF cache layout. For gated or private
 repositories, install `hf` or `huggingface_hub` and configure a Hugging Face token.
 
+Both the download and the bundle step report progress: an in-place bar with percentage, speed and
+ETA on a terminal, or periodic lines when output is redirected to a log. Pass `--quiet` to
+`scripts/hf_download.py` or `scripts/offline_bundle.py create` to suppress it. Interrupting a
+download with Ctrl+C is safe; rerun the command to resume from the `.part` files.
+
 ### On the offline device
 
 ```bash

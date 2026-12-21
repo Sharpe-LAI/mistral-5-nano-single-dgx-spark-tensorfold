@@ -284,6 +284,109 @@ raise SystemExit(1)
             self.assertTrue((work_dir / "offline.env").is_file())
             self.assertTrue((root / "docker-loaded").exists())
 
+    def test_offline_bundle_preserves_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            cache = root / "hf"
+            repository = cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview"
+            blobs = repository / "blobs"
+            blobs.mkdir(parents=True)
+            snapshot = repository / "snapshots" / revision
+            snapshot.mkdir(parents=True)
+            (blobs / "oid-params").write_text("{}", encoding="utf-8")
+            (blobs / "oid-tekken").write_text("{}", encoding="utf-8")
+            (blobs / "oid-weights").write_bytes(b"weights")
+            (blobs / "oid-index").write_text(
+                json.dumps({"weight_map": {"tensor": "model.safetensors"}}), encoding="utf-8"
+            )
+            os.symlink("../../blobs/oid-params", snapshot / "params.json")
+            os.symlink("../../blobs/oid-tekken", snapshot / "tekken.json")
+            os.symlink("../../blobs/oid-weights", snapshot / "model.safetensors")
+            os.symlink("../../blobs/oid-index", snapshot / "consolidated.safetensors.index.json")
+            image_archive = root / "image.tar"
+            image_archive.write_bytes(b"fake image archive")
+            bundle = root / "offline.tar.gz"
+            created = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/offline_bundle.py"),
+                    "create",
+                    "--hf-cache",
+                    str(cache),
+                    "--model-id",
+                    "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+                    "--model-revision",
+                    revision,
+                    "--drafter-id",
+                    "TensorFold/NemoChonk-Nano-95B-A7B-DFlash2",
+                    "--drafter-revision",
+                    "58774b4a72a121a0ed1dfdb33de1504649b11a3f",
+                    "--drafts",
+                    "mtp",
+                    "--image",
+                    "test-image:latest",
+                    "--tf-ref",
+                    "dcb30798b53d3b49da5f5bf829f9460ad80c9dcc",
+                    "--tf-sm",
+                    "121",
+                    "--image-archive",
+                    str(image_archive),
+                    "--output",
+                    str(bundle),
+                    "--quiet",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(created.returncode, 0, created.stderr)
+            with tarfile.open(bundle, "r:gz") as archive:
+                members = {member.name: member for member in archive.getmembers()}
+            prefix = (
+                "hf-cache/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots/"
+                + revision
+                + "/"
+            )
+            self.assertIn(prefix + "params.json", members)
+            params_member = members[prefix + "params.json"]
+            self.assertTrue(params_member.issym(), "snapshot entry must stay a symlink")
+            self.assertTrue(params_member.linkname.endswith("blobs/oid-params"))
+
+            destination = root / "work"
+            extracted = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/offline_bundle.py"),
+                    "extract",
+                    "--bundle",
+                    str(bundle),
+                    "--destination",
+                    str(destination),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(extracted.returncode, 0, extracted.stderr)
+            extracted_snapshot = (
+                destination
+                / "hf-cache/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots"
+                / revision
+            )
+            self.assertTrue((extracted_snapshot / "params.json").is_symlink())
+            validated = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/validate_checkpoint.py"),
+                    str(extracted_snapshot),
+                    "mistral",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(validated.returncode, 0, validated.stderr)
+
     def test_alternate_model_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "custom.env"
