@@ -72,6 +72,14 @@ build_image() {
     return
   fi
   log "Building $IMAGE (this can take a while on the first run)"
+  # Docker Desktop on macOS usually caps the build VM at a few GiB; the CUDA
+  # compile can exceed it and fail with "cannot allocate memory". Serialize the
+  # build there to stay within the limit. On Linux, leave it unset so zig uses
+  # all cores.
+  local build_jobs=""
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    build_jobs=1
+  fi
   docker build \
     --build-arg "BASE_IMAGE=$BASE_IMAGE" \
     --build-arg "TF_REPO=$TF_REPO" \
@@ -81,6 +89,7 @@ build_image() {
     --build-arg "TF_SM=$TF_SM" \
     --build-arg "TF_RELEASE_URL=$TF_RELEASE_URL" \
     --build-arg "TF_RELEASE_AARCH64_SHA256=$TF_RELEASE_AARCH64_SHA256" \
+    --build-arg "TF_BUILD_JOBS=$build_jobs" \
     -t "$IMAGE" \
     "$REPO_ROOT"
   log "Built $IMAGE"

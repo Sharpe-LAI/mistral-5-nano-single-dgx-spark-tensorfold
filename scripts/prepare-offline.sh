@@ -96,10 +96,12 @@ if [[ -z "$IMAGE_ARCHIVE" ]] && ! image_ready; then
   fi
   command -v docker >/dev/null 2>&1 || die "Docker is required to build the image; install Docker or provide --image-archive"
   # Build on any platform with Docker. This is expected to work on Linux; on
-  # macOS it uses Docker Desktop and may fail if the base image or toolchain is
-  # unavailable for this platform.
+  # macOS it uses Docker Desktop, whose build VM is memory-capped and can run
+  # out of memory during the CUDA compile. prepare.sh serializes that build on
+  # macOS; if it still fails, raise the Docker Desktop memory limit or build on
+  # Linux / provide --image-archive.
   if ! ./scripts/prepare.sh --image-only; then
-    die "Could not build the image on $(uname -s 2>/dev/null || echo this platform). Build it on Linux or provide --image-archive"
+    die "Could not build the image on $(uname -s 2>/dev/null || echo this platform). On macOS, raise the Docker Desktop memory limit (Settings > Resources); otherwise build it on Linux or provide --image-archive"
   fi
 fi
 if [[ -n "$IMAGE_ARCHIVE" && ! -f "$IMAGE_ARCHIVE" ]]; then
