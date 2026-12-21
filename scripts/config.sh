@@ -26,7 +26,7 @@ if [[ -f "$CONFIG_FILE" ]]; then
       _value="${_value#"${_value%%[![:space:]]*}"}"
       _value="${_value%"${_value##*[![:space:]]}"}"
     fi
-    if [[ ! -v "$_key" ]]; then
+    if ! printenv "$_key" >/dev/null 2>&1; then
       export "$_key=$_value"
     fi
   done < "$CONFIG_FILE"

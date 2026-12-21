@@ -304,6 +304,26 @@ raise SystemExit(1)
             )
             self.assertEqual(result.stdout, "127.0.0.1|19001|65536|2|4")
 
+    def test_config_environment_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.env"
+            config.write_text("CUSTOM_SETTING=from-file\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["MODEL_CONFIG"] = str(config)
+            env["CUSTOM_SETTING"] = ""
+            command = [
+                "bash",
+                "-c",
+                'source ./scripts/config.sh; printf "%s" "${CUSTOM_SETTING-unset}"',
+            ]
+            empty = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertEqual(empty.stdout, "")
+            env.pop("CUSTOM_SETTING")
+            unset = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(unset.returncode, 0, unset.stderr)
+            self.assertEqual(unset.stdout, "from-file")
+
     def test_dry_run_forwards_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             env = os.environ.copy()
