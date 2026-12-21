@@ -212,6 +212,9 @@ def main() -> int:
         refs.mkdir(parents=True, exist_ok=True)
         (refs / "main").write_text(revision + "\n", encoding="utf-8")
         print(f"Downloaded {len(files)} files to {snapshot}")
+    except KeyboardInterrupt:
+        print("Download interrupted; rerun to resume from .part files", file=sys.stderr)
+        return 130
     except (OSError, RuntimeError, urllib.error.URLError, json.JSONDecodeError) as exc:
         print(f"HF download error: {exc}", file=sys.stderr)
         return 1
