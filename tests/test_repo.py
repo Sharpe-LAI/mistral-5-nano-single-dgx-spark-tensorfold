@@ -367,6 +367,45 @@ raise SystemExit(1)
             self.assertIn("checkpoint is complete", result.stdout)
             self.assertFalse((root / "home/.cache/huggingface").exists())
 
+    def test_prepare_download_interrupt_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            cache = root / "cache"
+            snapshot = cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots" / revision
+            snapshot.mkdir(parents=True)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_hf = bin_dir / "hf"
+            fake_hf.write_text("#!/usr/bin/env bash\nexit 130\n", encoding="utf-8")
+            fake_hf.chmod(0o755)
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PATH": str(bin_dir) + os.pathsep + env["PATH"],
+                    "HF_CACHE": str(cache),
+                    "MODEL_CONFIG": str(ROOT / "model-config.env"),
+                    "MODEL_REVISION": revision,
+                    "DRAFTS": "mtp",
+                    "HF_HUB_OFFLINE": "0",
+                    "KERNEL_CACHE": str(root / "kernels"),
+                    "STATE_DIR": str(root / "state"),
+                    "LOG_DIR": str(root / "logs"),
+                    "MIN_FREE_GB": "1",
+                }
+            )
+            result = subprocess.run(
+                [str(ROOT / "scripts/prepare.sh"), "--download-only"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 130, result.stderr)
+            self.assertIn("Download interrupted", result.stdout + result.stderr)
+            self.assertNotIn("check the network", result.stdout + result.stderr)
+            self.assertIn("Snapshot incomplete; resuming download", result.stdout)
+
     def test_hf_download_standard_library(self) -> None:
         files = {
             "params.json": b"{}",

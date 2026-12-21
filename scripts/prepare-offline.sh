@@ -72,8 +72,13 @@ export HF_CACHE
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required"
 
 if (( ! SKIP_PREPARE )); then
-  if ! ./scripts/prepare.sh --download-only; then
-    die "Model preparation failed or was interrupted; rerun to resume"
+  prepare_rc=0
+  ./scripts/prepare.sh --download-only || prepare_rc=$?
+  if (( prepare_rc == 130 )); then
+    die "Model download interrupted; rerun to resume from .part files"
+  fi
+  if (( prepare_rc != 0 )); then
+    die "Model preparation failed; see messages above"
   fi
 fi
 
