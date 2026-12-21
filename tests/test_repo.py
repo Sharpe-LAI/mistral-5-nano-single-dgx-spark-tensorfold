@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +28,7 @@ class RepositoryTests(unittest.TestCase):
             "scripts/prepare.sh",
             "tools/smoke.py",
             "tools/check.py",
+            "tools/benchmark.py",
         ]
         for name in required:
             self.assertTrue((ROOT / name).is_file(), name)
@@ -42,7 +46,7 @@ class RepositoryTests(unittest.TestCase):
                 subprocess.run(["bash", "-n", str(ROOT / name)], check=True)
 
     def test_python_syntax(self) -> None:
-        for name in ["tools/smoke.py", "tools/check.py", "tests/test_repo.py"]:
+        for name in ["tools/smoke.py", "tools/check.py", "tools/benchmark.py", "tests/test_repo.py"]:
             with self.subTest(script=name):
                 source = (ROOT / name).read_text(encoding="utf-8")
                 compile(source, name, "exec")
@@ -118,6 +122,29 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn("--context 65536", result.stdout)
             self.assertIn("--parallel 2", result.stdout)
             self.assertIn("[dry-run]", result.stdout)
+
+    def test_benchmark_markdown_format(self) -> None:
+        spec = importlib.util.spec_from_file_location("benchmark_under_test", ROOT / "tools/benchmark.py")
+        self.assertIsNotNone(spec)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        args = SimpleNamespace(
+            label="Mistral 5 Nano",
+            no_thinking=False,
+            temperature=1.0,
+            top_k=20,
+        )
+        report = module.render_markdown(
+            args,
+            [(1, (44.7, 44.7, 243.0))],
+            [(4096, (1944.0, 2.42, 4120))],
+        )
+        self.assertIn("## Decode (Mistral 5 Nano, Prose · temp 1 · thinking on · top_k 20)", report)
+        self.assertIn("| ×1 | 44.7 | 44.7 | 243 ms |", report)
+        self.assertIn("| 4K | 1,944.0 | 2.42 s | 4,120 |", report)
+        prefill_only = module.render_markdown(args, [], [(4096, (1944.0, 2.42, 4120))])
+        self.assertNotIn("## Decode", prefill_only)
 
 
 if __name__ == "__main__":

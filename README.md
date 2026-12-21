@@ -165,6 +165,50 @@ The Dockerfile uses `nvcr.io/nvidia/pytorch:26.07-py3` as its base and builds
 The grammar library and notices come from the SHA-256-verified official TensorFold
 v1.4.7 linux-aarch64 release archive. The image does not contain model weights.
 
+## Performance
+
+Run the benchmark on the target Spark after starting the server:
+
+```bash
+python3 tools/benchmark.py \
+  --url http://127.0.0.1:18300 \
+  --model nemochonk-nano-95b \
+  --api-key '<your-api-key>' \
+  --runs 3
+```
+
+The default report contains decode at concurrency **1, 2, 3, and 4**, followed by prefill at
+**4K, 8K, 16K, 32K, 64K, 128K, and 256K**. It uses prose, temperature **1**, thinking **on**,
+and **top_k 20**. The default heading is therefore:
+
+```text
+Decode (Mistral 5 Nano, Prose · temp 1 · thinking on · top_k 20)
+```
+
+Stdout is Markdown with the requested columns: **Concurrency, Aggregate tok/s, Per-stream
+tok/s, TTFT** for decode and **Context, Prefill tok/s, TTFT, Prompt tokens** for prefill.
+Paste the generated tables below this section when you have measurements from your Spark.
+No benchmark numbers are claimed in this repository yet; the example GLM numbers are not
+Mistral measurements.
+
+Useful options:
+
+```bash
+# Quick decode-only run at selected concurrency levels.
+python3 tools/benchmark.py --skip-prefill --concurrency 1 2 4
+
+# Quick prefill-only run at selected context sizes.
+python3 tools/benchmark.py --skip-decode --contexts 4096 8192 16384
+
+# Change the report label, sampling, or thinking behavior.
+python3 tools/benchmark.py --label 'My model' --top-k 20 --no-thinking
+```
+
+`--runs N` reports the median of N repetitions. `--timeout` sets the per-request timeout.
+The full default prefill sweep can take a long time on a 1M-context model; start with a
+smaller `--contexts` list. If the API key was generated automatically, pass its contents
+with `--api-key` or export `TENSORFOLD_API_KEY` first.
+
 ## Validation
 
 Offline checks do not need Docker, a GPU, or model downloads:
