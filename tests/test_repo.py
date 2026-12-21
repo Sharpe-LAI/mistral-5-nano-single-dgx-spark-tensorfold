@@ -604,6 +604,34 @@ raise SystemExit(1)
         self.assertIn("✓ 256K ctx", result.stdout)
         self.assertIn("Recommended: 256K context", result.stdout)
 
+    def test_check_memory_tests_parallel_levels(self) -> None:
+        # The default report must sweep concurrency x1..x4, not just x1.
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_memory.py"), "--no-prompt"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for level in ("x1", "x2", "x3", "x4"):
+            self.assertIn(level, result.stdout, f"missing concurrency {level}")
+        # At 128 GB the largest context that fits is 1M at the lowest concurrency.
+        self.assertIn("Recommended: 1M context, x1", result.stdout)
+
+    def test_check_memory_recommendation_prefers_low_concurrency(self) -> None:
+        # At a target where several concurrency levels fit the same context, the
+        # recommendation must pick the lowest concurrency (memory-efficient default).
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_memory.py"), "--target-gb", "97", "--no-prompt"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # 96.5 GB fits at x1/256K, x2/128K, and x4/64K; the largest fitting context
+        # is 256K, which only fits at x1, so the recommendation must be x1.
+        self.assertIn("Recommended: 256K context, x1", result.stdout)
+
     def test_check_memory_json_output(self) -> None:
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/check_memory.py"), "--json", "--no-prompt"],

@@ -143,10 +143,12 @@ configuration safe — see [Memory fit check](#memory-fit-check).
 
 ## Memory fit check
 
-`scripts/check_memory.py` evaluates a range of serving configurations and marks each with a
-green check (fits) or a red cross (does not fit), then recommends the largest configuration
-that fits. The estimate separates weights, KV cache, prompt cache, drafter, runtime overhead,
-and system reserve.
+`scripts/check_memory.py` sweeps context window against concurrency (x1–x4 by default) and marks
+each configuration with a green check (fits) or a red cross (does not fit), then recommends the
+largest context that fits at the lowest concurrency. Because the KV cache scales with
+context × parallel, the report shows how the largest usable context shrinks as concurrency rises.
+The estimate separates weights, KV cache, prompt cache, drafter, runtime overhead, and system
+reserve.
 
 ```bash
 python3 scripts/check_memory.py                 # interactive; offers to write model-config.env
