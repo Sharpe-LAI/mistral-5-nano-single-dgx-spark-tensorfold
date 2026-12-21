@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Use a bundle created by prepare-offline.sh on an offline Linux device.
 set -euo pipefail
+INVOCATION_DIR="$PWD"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
@@ -18,7 +19,7 @@ EOF
 }
 
 BUNDLE=""
-WORK_DIR="${OFFLINE_WORK_DIR:-$HOME/.local/share/mistral-5-nano-offline}"
+WORK_DIR="${OFFLINE_WORK_DIR:-$INVOCATION_DIR/.offline-bundle}"
 PREPARE_ONLY=0
 while (($#)); do
   case "$1" in
@@ -51,6 +52,9 @@ while (($#)); do
   esac
 done
 
+if [[ "$WORK_DIR" != /* ]]; then
+  WORK_DIR="$INVOCATION_DIR/$WORK_DIR"
+fi
 [[ -n "$BUNDLE" ]] || die "Provide --bundle FILE.tar.gz"
 [[ -f "$BUNDLE" ]] || die "Offline bundle does not exist: $BUNDLE"
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required"
