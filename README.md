@@ -248,7 +248,8 @@ scripts/prepare-offline.sh --output /path/mistral-5-nano-offline.tar.gz
 
 - The HF cache defaults to `./.offline-cache` in the invocation directory (not your home
   directory). Override with `--cache-dir /path/to/cache` (alias `--model-cache`).
-- By default it downloads/repairs weights and, on Linux, builds a missing compatible image.
+- By default it downloads/repairs weights and builds a missing compatible image when Docker
+  is available (on Linux; on macOS via Docker Desktop).
 - To reuse an existing image archive instead:
 
   ```bash
@@ -277,9 +278,10 @@ the extracted weights and image.
 
 ### Platform notes
 
-- **The CUDA image must be built on Linux** or supplied as an existing `--image-archive`.
-  macOS and Windows can package a compatible local image or archive but cannot reliably
-  build the NVIDIA CUDA image themselves.
+- **The CUDA image is built automatically** when Docker is available. On Linux this is
+  expected to work; on macOS it uses Docker Desktop. If the build fails on your machine,
+  build the image on Linux (e.g. on the Spark) and pass it with `--image-archive`, or
+  supply a compatible local image.
 - The shell wrappers run in Bash on macOS/Linux and in Git Bash or WSL on Windows. For
   native Windows, use Python 3 and call `scripts/offline_bundle.py create` directly; Docker
   Desktop is needed for `docker save`, or provide `--image-archive`.
