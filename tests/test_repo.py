@@ -43,6 +43,7 @@ class RepositoryTests(unittest.TestCase):
             "status.sh",
             "scripts/config.sh",
             "scripts/prepare.sh",
+            "scripts/prepare-offline.sh",
             "scripts/validate_checkpoint.py",
             "tools/smoke.py",
             "tools/check.py",
@@ -58,6 +59,7 @@ class RepositoryTests(unittest.TestCase):
             "status.sh",
             "scripts/config.sh",
             "scripts/prepare.sh",
+            "scripts/prepare-offline.sh",
         ]
         for name in scripts:
             with self.subTest(script=name):
@@ -155,6 +157,113 @@ class RepositoryTests(unittest.TestCase):
             empty = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(empty.returncode, 0)
             self.assertIn("empty file", empty.stderr)
+
+    def test_offline_prepare_validates_local_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            snapshot = (
+                Path(tmp)
+                / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots"
+                / revision
+            )
+            snapshot.mkdir(parents=True)
+            (snapshot / "params.json").write_text("{}", encoding="utf-8")
+            (snapshot / "tekken.json").write_text("{}", encoding="utf-8")
+            (snapshot / "model.safetensors").write_bytes(b"weights")
+            (snapshot / "consolidated.safetensors.index.json").write_text(
+                json.dumps({"weight_map": {"tensor": "model.safetensors"}}),
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HF_CACHE": tmp,
+                    "MODEL_CONFIG": str(ROOT / "model-config.env"),
+                    "MODEL_REVISION": revision,
+                    "DRAFTS": "mtp",
+                    "HF_HUB_OFFLINE": "0",
+                }
+            )
+            command = [str(ROOT / "scripts/prepare-offline.sh"), "--validate-only"]
+            complete = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(complete.returncode, 0, complete.stderr)
+            self.assertIn("Offline model validation complete", complete.stdout)
+
+            (snapshot / "model.safetensors").unlink()
+            missing = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("missing file", missing.stderr)
+
+    def test_offline_prepare_loads_local_image_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            snapshot = (
+                root / "hf/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots" / revision
+            )
+            snapshot.mkdir(parents=True)
+            (snapshot / "params.json").write_text("{}", encoding="utf-8")
+            (snapshot / "tekken.json").write_text("{}", encoding="utf-8")
+            (snapshot / "model.safetensors").write_bytes(b"weights")
+            (snapshot / "consolidated.safetensors.index.json").write_text(
+                json.dumps({"weight_map": {"tensor": "model.safetensors"}}), encoding="utf-8"
+            )
+            archive = root / "image.tar"
+            archive.write_bytes(b"fake image archive")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_docker = bin_dir / "docker"
+            fake_docker.write_text(
+                '''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+marker = Path(os.environ["FAKE_DOCKER_MARKER"])
+if args[:2] == ["image", "inspect"]:
+    if not marker.exists():
+        raise SystemExit(1)
+    fmt = args[args.index("-f") + 1]
+    if "tf.ref" in fmt:
+        print("dcb30798b53d3b49da5f5bf829f9460ad80c9dcc")
+    elif "tf.sm" in fmt:
+        print("121")
+    raise SystemExit(0)
+if args and args[0] == "load":
+    archive = Path(args[args.index("-i") + 1])
+    if not archive.is_file():
+        raise SystemExit(1)
+    marker.write_text("loaded", encoding="utf-8")
+    print("Loaded image from local archive")
+    raise SystemExit(0)
+raise SystemExit(1)
+''',
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PATH": str(bin_dir) + os.pathsep + env["PATH"],
+                    "HF_CACHE": str(root / "hf"),
+                    "MODEL_CONFIG": str(ROOT / "model-config.env"),
+                    "MODEL_REVISION": revision,
+                    "DRAFTS": "mtp",
+                    "FAKE_DOCKER_MARKER": str(root / "docker-loaded"),
+                }
+            )
+            result = subprocess.run(
+                [str(ROOT / "scripts/prepare-offline.sh"), "--image-archive", str(archive)],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Offline image is ready", result.stdout)
+            self.assertIn("HF_HUB_OFFLINE=1 PREPARE=0", result.stdout)
+            self.assertTrue((root / "docker-loaded").exists())
 
     def test_alternate_model_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
