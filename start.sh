@@ -3,6 +3,15 @@
 # Usage: ./start.sh [restart] [extra tensorfold-nemochonk serve arguments]
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+
+# When no model-config.env exists yet, offer an interactive memory fit check to
+# choose a configuration that fits this machine. Skipped for dry runs and when
+# stdin is not a terminal, so scripted and non-interactive starts are unaffected.
+if [[ ! -f model-config.env && "${DRY_RUN:-0}" != "1" && -t 0 ]] && command -v python3 >/dev/null 2>&1; then
+  printf '[start.sh] model-config.env not found; running a memory fit check\n'
+  python3 scripts/check_memory.py || true
+fi
+
 source ./scripts/config.sh
 
 usage() {

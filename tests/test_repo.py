@@ -53,6 +53,7 @@ class RepositoryTests(unittest.TestCase):
             "scripts/hf_download.py",
             "scripts/use-offline.sh",
             "scripts/validate_checkpoint.py",
+            "scripts/check_memory.py",
             "tools/smoke.py",
             "tools/check.py",
             "tools/benchmark.py",
@@ -83,6 +84,7 @@ class RepositoryTests(unittest.TestCase):
             "scripts/offline_bundle.py",
             "scripts/hf_download.py",
             "scripts/validate_checkpoint.py",
+            "scripts/check_memory.py",
             "tests/test_repo.py",
         ]:
             with self.subTest(script=name):
@@ -586,6 +588,78 @@ raise SystemExit(1)
             self.assertIn("Dry run", result.stdout)
             self.assertTrue(model_repo.exists(), "dry run must not remove weights")
             self.assertTrue(state_dir.exists(), "dry run must not remove state")
+
+    def test_check_memory_report_marks_and_recommendation(self) -> None:
+        # With a 100 GB target the 1M and 512K contexts must not fit, while the
+        # 256K context is the largest that does; it should be recommended.
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_memory.py"), "--target-gb", "100", "--no-prompt"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("✗ 1M ctx", result.stdout)
+        self.assertIn("✗ 512K ctx", result.stdout)
+        self.assertIn("✓ 256K ctx", result.stdout)
+        self.assertIn("Recommended: 256K context", result.stdout)
+
+    def test_check_memory_json_output(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_memory.py"), "--json", "--no-prompt"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["target_gb"], 128.0)
+        self.assertTrue(data["results"])
+        first = data["results"][0]
+        for key in ("context", "parallel", "prompt_cache_gib", "drafts", "estimate", "fits", "headroom_gb"):
+            self.assertIn(key, first)
+        self.assertIn("total_gb", first["estimate"])
+
+    def test_check_memory_writes_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "model-config.env"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/check_memory.py"),
+                    "--config-path",
+                    str(config_path),
+                    "--write",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(config_path.is_file())
+            content = config_path.read_text(encoding="utf-8")
+            self.assertIn("CONTEXT=", content)
+            self.assertIn("PARALLEL=1", content)
+            self.assertIn("PROMPT_CACHE_GIB=", content)
+            self.assertIn("DRAFTS=mtp", content)
+
+    def test_check_memory_declines_config_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "model-config.env"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/check_memory.py"),
+                    "--config-path",
+                    str(config_path),
+                ],
+                cwd=ROOT,
+                input="n\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(config_path.exists(), "declining must not write the config")
 
     def test_hf_download_standard_library(self) -> None:
         files = {
