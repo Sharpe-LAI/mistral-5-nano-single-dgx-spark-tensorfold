@@ -143,16 +143,24 @@ configuration safe — see [Memory fit check](#memory-fit-check).
 
 ## Memory fit check
 
-Before starting, verify the configuration fits in 128 GB. The estimator separates weights,
-KV cache, prompt cache, drafter, runtime overhead, and reserve:
+`scripts/check_memory.py` evaluates a range of serving configurations and marks each with a
+green check (fits) or a red cross (does not fit), then recommends the largest configuration
+that fits. The estimate separates weights, KV cache, prompt cache, drafter, runtime overhead,
+and system reserve.
 
 ```bash
-python3 scripts/check_memory.py --context 1048576 --parallel 1 --prompt-cache-gib 16 --drafts mtp
+python3 scripts/check_memory.py                 # interactive; offers to write model-config.env
+python3 scripts/check_memory.py --no-prompt     # report only
+python3 scripts/check_memory.py --target-gb 100 # check a different capacity
+python3 scripts/check_memory.py --json          # machine-readable output
 ```
 
-It reports total usage, utilization against the target, headroom, and suggestions when a
-configuration does not fit. Add `--json` for machine-readable output and `--target-gb` to
-check a different capacity.
+When a configuration is recommended, the script asks whether to write it to `model-config.env`
+(`CONTEXT`, `PARALLEL`, `PROMPT_CACHE_GIB`, `DRAFTS`); other settings keep their defaults. Use
+`--write` to skip the prompt or `--config-path` to choose a different file.
+
+`./start.sh` runs this check automatically the first time you start without a `model-config.env`
+(interactive terminals only; skipped for `DRY_RUN=1` and non-interactive starts).
 
 ## Start arguments
 
