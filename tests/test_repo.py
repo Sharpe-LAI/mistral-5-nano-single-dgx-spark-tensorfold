@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 
@@ -24,6 +25,11 @@ def load_benchmark_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def parse_benchmark_args(module, *argv):
+    with mock.patch.object(sys, "argv", ["benchmark.py", *argv]):
+        return module.parse_args()
 
 
 class RepositoryTests(unittest.TestCase):
@@ -210,14 +216,88 @@ class RepositoryTests(unittest.TestCase):
         )
         report = module.render_markdown(
             args,
-            [(1, (44.7, 44.7, 243.0))],
+            {
+                "prose": [(1, (44.7, 44.7, 243.0))],
+                "python": [(1, (30.0, 30.0, 300.0))],
+            },
             [(4096, (1944.0, 2.42, 4120))],
         )
         self.assertIn("## Decode (Mistral 5 Nano, Prose · temp 1 · thinking on · top_k 20)", report)
+        self.assertIn("## Decode (Mistral 5 Nano, Python · temp 1 · thinking on · top_k 20)", report)
         self.assertIn("| ×1 | 44.7 | 44.7 | 243 ms |", report)
+        self.assertIn("| ×1 | 30.0 | 30.0 | 300 ms |", report)
         self.assertIn("| 4K | 1,944.0 | 2.42 s | 4,120 |", report)
         prefill_only = module.render_markdown(args, [], [(4096, (1944.0, 2.42, 4120))])
         self.assertNotIn("## Decode", prefill_only)
+
+    def test_benchmark_defaults_and_explicit_contexts(self) -> None:
+        module = load_benchmark_module()
+        args = parse_benchmark_args(module)
+        self.assertEqual(args.workloads, ["prose", "python"])
+        self.assertEqual(args.contexts, [4096, 8192, 16384, 32768, 65536, 131072])
+        self.assertNotIn(262144, args.contexts)
+        self.assertEqual(args.runs, 3)
+        self.assertEqual(args.prefill_runs, 1)
+
+        explicit = parse_benchmark_args(module, "--contexts", "262144")
+        self.assertEqual(explicit.contexts, [262144])
+        workloads = parse_benchmark_args(module, "--workloads", "python", "prose")
+        self.assertEqual(workloads.workloads, ["python", "prose"])
+        python_prompt = module.workload_prompt("python", 1)
+        self.assertIn("TTL cache", python_prompt)
+        self.assertIn("unittest/pytest", python_prompt)
+        self.assertGreater(len(python_prompt), 500)
+
+    def test_benchmark_prefill_uses_prefill_runs(self) -> None:
+        module = load_benchmark_module()
+        args = SimpleNamespace(
+            prefill_runs=2,
+            runs=3,
+            timeout=1,
+            no_thinking=False,
+            reasoning_effort="high",
+            temperature=1.0,
+            top_p=1.0,
+            top_k=20,
+        )
+        target = module.Target("tensorfold", "on", "http://localhost", "model", None)
+        calls = []
+
+        def fake_stream(*_args, **_kwargs):
+            calls.append(1)
+            return module.Result(1, 4, 1.0, 1.0, "OK")
+
+        module.stream_chat = fake_stream
+        module.prefill_level(args, 4, target)
+        self.assertEqual(len(calls), 2)
+
+    def test_benchmark_prefill_once_per_target(self) -> None:
+        module = load_benchmark_module()
+        args = parse_benchmark_args(
+            module,
+            "--concurrency",
+            "1",
+            "--contexts",
+            "4096",
+            "--mtp",
+            "on",
+            "--skip-parallel-check",
+        )
+        args.vllm_url = None
+        args.vllm_no_mtp_url = None
+        module.parse_args = lambda: args
+        module.check_parallel = lambda _args: None
+        module.decode_level = mock.Mock(return_value=(1.0, 1.0, 1.0))
+        module.prefill_level = mock.Mock(return_value=(1.0, 1.0, 4))
+        module.render_markdown = mock.Mock(return_value="report")
+        with mock.patch("builtins.print"):
+            self.assertEqual(module.main(), 0)
+        self.assertEqual(module.decode_level.call_count, 2)
+        self.assertEqual(module.prefill_level.call_count, 1)
+        self.assertEqual(
+            [call.args[3] for call in module.decode_level.call_args_list],
+            ["prose", "python"],
+        )
 
     def test_benchmark_parallel_and_mtp_checks(self) -> None:
         module = load_benchmark_module()
