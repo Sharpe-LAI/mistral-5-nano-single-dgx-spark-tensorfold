@@ -162,12 +162,15 @@ ensure_snapshot() {
   local repo_id=$1 rev=$2 label=$3 kind=$4 sub=$5
   local output
 
-  if output=$(validate_snapshot "$sub" "$kind" 2>&1); then
+  if [[ ! -d "$sub" ]]; then
+    log "Snapshot directory does not exist yet; downloading $label"
+  elif output=$(validate_snapshot "$sub" "$kind" 2>&1); then
     log "$label is complete: $sub"
     return
+  else
+    printf '%s\n' "$output" >&2
+    log "Incomplete $label; attempting to repair: $sub"
   fi
-  printf '%s\n' "$output" >&2
-  log "Incomplete $label; attempting to repair: $sub"
 
   if [[ "$HF_HUB_OFFLINE" == "1" ]]; then
     die "Cannot repair an incomplete snapshot while HF_HUB_OFFLINE=1; set HF_HUB_OFFLINE=0 and retry"
