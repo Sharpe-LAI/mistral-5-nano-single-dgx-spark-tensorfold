@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Benchmark TensorFold decode and prefill and print Markdown tables.
+"""Benchmark TensorFold and optional vLLM endpoints and print Markdown tables.
 
-The default workload mirrors the requested report format:
+Default workload:
+  - TensorFold MTP on and off;
   - decode at concurrency 1, 2, 3, and 4;
   - prefill at 4K, 8K, 16K, 32K, 64K, 128K, and 256K;
   - prose, temperature 1, thinking on, top_k 20.
 
+Optional vLLM endpoints can be supplied for an MTP-on and/or MTP-off baseline.
 Only the Python standard library is required. Progress goes to stderr so stdout
 contains Markdown that can be pasted directly into README.md.
 """
@@ -16,7 +18,9 @@ import concurrent.futures
 from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
 import statistics
+import subprocess
 import sys
 import time
 import urllib.error
@@ -30,6 +34,15 @@ class Result:
     ttft_seconds: float
     elapsed_seconds: float
     text: str
+
+
+@dataclass
+class Target:
+    backend: str  # "tensorfold" or "vllm"
+    mode: str  # "on" or "off" (MTP state of the endpoint)
+    url: str
+    model: str
+    api_key: str | None
 
 
 def request_headers(api_key: str | None, stream: bool = True) -> dict[str, str]:
@@ -51,14 +64,15 @@ def stream_chat(
 ) -> Result:
     """Run one streaming request and return token counts and TTFT.
 
-    TensorFold normally returns SSE. If a proxy returns a regular JSON response,
-    the final response is used as a fallback and TTFT is the total request time.
+    TensorFold and vLLM normally return SSE. If a proxy returns a regular JSON
+    response, the final response is used as a fallback and TTFT is the total
+    request time.
     """
     body = dict(payload)
     body["stream"] = True
     body["stream_options"] = {"include_usage": True}
     request = urllib.request.Request(
-        base + "/v1/chat/completions",
+        base.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
         headers=request_headers(api_key),
         method="POST",
@@ -129,13 +143,33 @@ def stream_chat(
     return Result(completion_tokens, prompt_tokens, ttft, elapsed, text)
 
 
-def payload_for(args: argparse.Namespace, messages: list[dict], max_tokens: int) -> dict:
+def payload_for(
+    args: argparse.Namespace,
+    messages: list[dict],
+    max_tokens: int,
+    target: Target,
+) -> dict:
+    if target.backend == "vllm":
+        # vLLM MTP state is a server configuration, not a request field.
+        payload = {
+            "model": target.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": args.temperature,
+            "top_p": args.top_p,
+            "top_k": args.top_k,
+            "ignore_eos": True,
+        }
+        if not args.no_thinking:
+            payload["reasoning_effort"] = args.reasoning_effort
+        return payload
+
     thinking = not args.no_thinking
     chat_kwargs: dict[str, object] = {"enable_thinking": thinking}
     if thinking:
         chat_kwargs["reasoning_effort"] = args.reasoning_effort
     return {
-        "model": args.model,
+        "model": target.model,
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": args.temperature,
@@ -143,28 +177,34 @@ def payload_for(args: argparse.Namespace, messages: list[dict], max_tokens: int)
         "top_k": args.top_k,
         "ignore_eos": True,
         "chat_template_kwargs": chat_kwargs,
+        # TensorFold accepts an explicit request-level draft switch.
+        "draft": target.mode == "on",
     }
 
 
-def decode_once(args: argparse.Namespace, index: int) -> Result:
+def decode_once(args: argparse.Namespace, index: int, target: Target) -> Result:
     prompt = (
         "Write a concise prose paragraph about unified memory and large "
         f"mixture-of-experts inference. Request {index}."
     )
     return stream_chat(
-        args.url.rstrip("/"),
-        payload_for(args, [{"role": "user", "content": prompt}], args.max_tokens),
-        args.api_key or None,
+        target.url,
+        payload_for(args, [{"role": "user", "content": prompt}], args.max_tokens, target),
+        target.api_key,
         args.timeout,
     )
 
 
-def decode_level(args: argparse.Namespace, concurrency: int) -> tuple[float, float, float]:
+def decode_level(
+    args: argparse.Namespace,
+    concurrency: int,
+    target: Target,
+) -> tuple[float, float, float]:
     measurements: list[tuple[float, float, float]] = []
     for _ in range(args.runs):
         started = time.perf_counter()
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-            futures = [pool.submit(decode_once, args, index) for index in range(concurrency)]
+            futures = [pool.submit(decode_once, args, index, target) for index in range(concurrency)]
             results = [future.result() for future in futures]
         wall = time.perf_counter() - started
         aggregate = sum(result.completion_tokens for result in results) / max(wall, 1e-9)
@@ -174,14 +214,18 @@ def decode_level(args: argparse.Namespace, concurrency: int) -> tuple[float, flo
     return tuple(statistics.median(values) for values in zip(*measurements))
 
 
-def prefill_level(args: argparse.Namespace, target_tokens: int) -> tuple[float, float, int]:
+def prefill_level(
+    args: argparse.Namespace,
+    target_tokens: int,
+    target: Target,
+) -> tuple[float, float, int]:
     prompt = " ".join(f"tok{index}" for index in range(target_tokens)) + "\nReply with OK."
     measurements: list[tuple[float, float, int]] = []
     for _ in range(args.runs):
         result = stream_chat(
-            args.url.rstrip("/"),
-            payload_for(args, [{"role": "user", "content": prompt}], 1),
-            args.api_key or None,
+            target.url,
+            payload_for(args, [{"role": "user", "content": prompt}], 1, target),
+            target.api_key,
             args.timeout,
             expected_prompt_tokens=target_tokens,
         )
@@ -193,6 +237,103 @@ def prefill_level(args: argparse.Namespace, target_tokens: int) -> tuple[float, 
         statistics.median(columns[0]),
         statistics.median(columns[1]),
         int(statistics.median(columns[2])),
+    )
+
+
+def config_parallel() -> int | None:
+    """Read PARALLEL from the environment or the selected config file."""
+    env_value = os.environ.get("PARALLEL")
+    if env_value:
+        try:
+            return int(env_value)
+        except ValueError:
+            return None
+
+    root = Path(__file__).resolve().parent.parent
+    config_path = os.environ.get("MODEL_CONFIG")
+    if not config_path:
+        model_config = root / "model-config.env"
+        legacy_config = root / ".env"
+        config_path = str(model_config if model_config.exists() else legacy_config)
+    path = Path(config_path)
+    if not path.is_file():
+        return None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        if "=" not in line or line.startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() != "PARALLEL":
+            continue
+        value = value.split("#", 1)[0].strip().strip("'\"")
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
+def docker_parallel(container: str) -> int | None:
+    """Read the effective --parallel value from the running recipe container."""
+    try:
+        result = subprocess.run(
+            ["docker", "inspect", "-f", "{{json .Config.Cmd}}", container],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        command = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return None
+    if not isinstance(command, list):
+        return None
+    for index, part in enumerate(command):
+        if part == "--parallel" and index + 1 < len(command):
+            try:
+                return int(command[index + 1])
+            except (TypeError, ValueError):
+                return None
+        if isinstance(part, str) and part.startswith("--parallel="):
+            try:
+                return int(part.split("=", 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def effective_parallel(container: str) -> tuple[int | None, str]:
+    value = docker_parallel(container)
+    if value is not None:
+        return value, f"container {container}"
+    value = config_parallel()
+    if value is not None:
+        return value, "model configuration"
+    return None, ""
+
+
+def check_parallel(args: argparse.Namespace) -> None:
+    """Require the server PARALLEL setting to match the largest requested level."""
+    if args.skip_parallel_check:
+        print("Parallel check skipped", file=sys.stderr)
+        return
+    required = max(args.concurrency)
+    actual, source = effective_parallel(args.container)
+    if actual is None:
+        raise RuntimeError(
+            "Could not determine the server PARALLEL setting. Start the recipe container, "
+            "provide model-config.env, or use --skip-parallel-check for a remote server."
+        )
+    if actual < required or (actual != required and not args.allow_larger_parallel):
+        raise RuntimeError(
+            f"Server PARALLEL={actual} ({source}) does not match benchmark concurrency up to {required}. "
+            f"Set PARALLEL={required} and restart, or use --allow-larger-parallel / --skip-parallel-check."
+        )
+    print(
+        f"Parallel check passed: PARALLEL={actual} ({source}); testing up to {required}",
+        file=sys.stderr,
     )
 
 
@@ -208,13 +349,17 @@ def render_markdown(
     args: argparse.Namespace,
     decode_rows: list[tuple[int, tuple[float, float, float]]],
     prefill_rows: list[tuple[int, tuple[float, float, int]]],
+    target: Target | None = None,
 ) -> str:
+    label = args.label
+    if target is not None:
+        label += f" · {target.backend} MTP {target.mode}"
     thinking = "off" if args.no_thinking else "on"
     lines: list[str] = []
     if decode_rows:
         lines.extend(
             [
-                f"## Decode ({args.label}, Prose · temp {args.temperature:g} · thinking {thinking} · top_k {args.top_k})",
+                f"## Decode ({label}, Prose · temp {args.temperature:g} · thinking {thinking} · top_k {args.top_k})",
                 "",
                 "| Concurrency | Aggregate tok/s | Per-stream tok/s | TTFT |",
                 "|---:|---:|---:|---:|",
@@ -224,18 +369,19 @@ def render_markdown(
             lines.append(f"| ×{concurrency} | {aggregate:,.1f} | {per_stream:,.1f} | {ttft_ms:,.0f} ms |")
 
     if prefill_rows:
+        if lines:
+            lines.append("")
         lines.extend(
             [
-                "",
-                f"## Prefill ({args.label})",
+                f"## Prefill ({label})",
                 "",
                 "| Context | Prefill tok/s | TTFT | Prompt tokens |",
                 "|---:|---:|---:|---:|",
             ]
         )
-        for target, (rate, ttft, prompt_tokens) in prefill_rows:
+        for target_tokens, (rate, ttft, prompt_tokens) in prefill_rows:
             lines.append(
-                f"| {context_label(target)} | {rate:,.1f} | {ttft:.2f} s | {prompt_tokens:,} |"
+                f"| {context_label(target_tokens)} | {rate:,.1f} | {ttft:.2f} s | {prompt_tokens:,} |"
             )
 
     lines.extend(
@@ -244,7 +390,8 @@ def render_markdown(
             "Measured with `tools/benchmark.py`. Aggregate is total completion tokens divided by wall time; "
             "per-stream is aggregate divided by concurrency; TTFT is the mean time to the first streamed "
             "content/reasoning token. Prefill tok/s is prompt tokens divided by TTFT. Results use the median "
-            "of `--runs`. If usage is omitted by a compatible server, whitespace token count is a fallback.",
+            "of `--runs`. If usage is omitted by a compatible server, whitespace token count is a fallback. "
+            "TensorFold MTP state is selected per request; vLLM MTP state must be configured on its endpoint.",
             "",
         ]
     )
@@ -257,6 +404,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", default=os.environ.get("MODEL_NAME", "nemochonk-nano-95b"))
     parser.add_argument("--label", default="Mistral 5 Nano", help="Model name used in report headings")
     parser.add_argument("--api-key", default=os.environ.get("TENSORFOLD_API_KEY"))
+    parser.add_argument("--mtp", choices=["on", "off", "both"], default="both")
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 2, 3, 4])
     parser.add_argument(
         "--contexts",
@@ -274,6 +422,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip-decode", action="store_true")
     parser.add_argument("--skip-prefill", action="store_true")
     parser.add_argument("--timeout", type=float, default=600, help="Per-request timeout in seconds")
+    parser.add_argument("--container", default="nemochonk-nano-tf")
+    parser.add_argument("--skip-parallel-check", action="store_true")
+    parser.add_argument("--allow-larger-parallel", action="store_true")
+    parser.add_argument("--vllm-url", default=os.environ.get("VLLM_URL"))
+    parser.add_argument("--vllm-no-mtp-url", default=os.environ.get("VLLM_NO_MTP_URL"))
+    parser.add_argument("--vllm-model", default=os.environ.get("VLLM_MODEL"))
+    parser.add_argument("--vllm-api-key", default=os.environ.get("VLLM_API_KEY"))
     args = parser.parse_args()
     if args.runs < 1 or args.max_tokens < 1 or args.timeout <= 0:
         parser.error("--runs, --max-tokens, and --timeout must be positive")
@@ -281,26 +436,65 @@ def parse_args() -> argparse.Namespace:
         parser.error("concurrency and context values must be positive")
     if args.skip_decode and args.skip_prefill:
         parser.error("choose at least one of decode or prefill")
+    if args.vllm_url and args.vllm_no_mtp_url:
+        if args.vllm_url.rstrip("/") == args.vllm_no_mtp_url.rstrip("/"):
+            parser.error("vLLM MTP-on and MTP-off require separate endpoint URLs")
     return args
 
 
 def main() -> int:
     args = parse_args()
-    decode_rows: list[tuple[int, tuple[float, float, float]]] = []
-    prefill_rows: list[tuple[int, tuple[float, float, int]]] = []
     try:
-        if not args.skip_decode:
-            for concurrency in args.concurrency:
-                print(f"Benchmarking decode ×{concurrency}...", file=sys.stderr)
-                decode_rows.append((concurrency, decode_level(args, concurrency)))
-        if not args.skip_prefill:
-            for target in args.contexts:
-                print(f"Benchmarking prefill {context_label(target)}...", file=sys.stderr)
-                prefill_rows.append((target, prefill_level(args, target)))
-    except (urllib.error.URLError, RuntimeError, ValueError, KeyError, TimeoutError) as exc:
+        check_parallel(args)
+        modes = ["on", "off"] if args.mtp == "both" else [args.mtp]
+        targets: list[Target] = [
+            Target("tensorfold", mode, args.url, args.model, args.api_key or None)
+            for mode in modes
+        ]
+        if args.vllm_url and "on" in modes:
+            targets.append(
+                Target("vllm", "on", args.vllm_url, args.vllm_model or args.model, args.vllm_api_key or None)
+            )
+        if args.vllm_no_mtp_url and "off" in modes:
+            targets.append(
+                Target(
+                    "vllm",
+                    "off",
+                    args.vllm_no_mtp_url,
+                    args.vllm_model or args.model,
+                    args.vllm_api_key or None,
+                )
+            )
+        if (args.vllm_url or args.vllm_no_mtp_url) and args.mtp == "both":
+            if not args.vllm_url:
+                print("No vLLM MTP-on endpoint supplied; skipping that baseline", file=sys.stderr)
+            if not args.vllm_no_mtp_url:
+                print("No vLLM MTP-off endpoint supplied; skipping that baseline", file=sys.stderr)
+
+        reports: list[tuple[Target, list, list]] = []
+        for target in targets:
+            decode_rows: list[tuple[int, tuple[float, float, float]]] = []
+            prefill_rows: list[tuple[int, tuple[float, float, int]]] = []
+            if not args.skip_decode:
+                for concurrency in args.concurrency:
+                    print(
+                        f"Benchmarking {target.backend} MTP {target.mode} decode ×{concurrency}...",
+                        file=sys.stderr,
+                    )
+                    decode_rows.append((concurrency, decode_level(args, concurrency, target)))
+            if not args.skip_prefill:
+                for target_tokens in args.contexts:
+                    print(
+                        f"Benchmarking {target.backend} MTP {target.mode} prefill {context_label(target_tokens)}...",
+                        file=sys.stderr,
+                    )
+                    prefill_rows.append((target_tokens, prefill_level(args, target_tokens, target)))
+            reports.append((target, decode_rows, prefill_rows))
+    except (urllib.error.URLError, RuntimeError, ValueError, KeyError, TimeoutError, OSError) as exc:
         print(f"Benchmark failed: {exc}", file=sys.stderr)
         return 1
-    print(render_markdown(args, decode_rows, prefill_rows))
+
+    print("\n".join(render_markdown(args, rows, prefill, target) for target, rows, prefill in reports))
     return 0
 
 
