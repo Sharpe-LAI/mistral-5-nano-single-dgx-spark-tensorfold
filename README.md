@@ -28,6 +28,7 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 - [Measured results](#measured-results)
 - [Validation](#validation)
 - [Troubleshooting](#troubleshooting)
+- [Versioning](#versioning)
 - [Licenses](#licenses)
 
 ## Requirements
@@ -476,6 +477,13 @@ docker logs -f nemochonk-nano-tf
 - **API authentication fails:** check `TENSORFOLD_API_KEY` and the generated `API_KEY_FILE`.
 - **DFlash2 is slow or fails:** it is experimental; use `DRAFTS=mtp` or `DRAFTS=0` while
   diagnosing the dedicated engine build.
+
+## Versioning
+
+This recipe follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Notable changes
+are recorded in [`CHANGELOG.md`](CHANGELOG.md) using the
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format, and each release is tagged
+`vX.Y.Z` in git.
 
 ## Licenses
 
