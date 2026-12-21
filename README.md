@@ -147,6 +147,9 @@ configuration safe — see [Memory fit check](#memory-fit-check).
 each configuration with a green check (fits) or a red cross (does not fit), then recommends the
 largest context that fits at the lowest concurrency. Because the KV cache scales with
 context × parallel, the report shows how the largest usable context shrinks as concurrency rises.
+It also sweeps the prompt-cache budget (8 GiB and 32 GiB around the 16 GiB default) at a fixed
+context/concurrency, since the KV cache and prompt cache compete for the same memory. The
+recommendation always stays on the default cache budget.
 The estimate separates weights, KV cache, prompt cache, drafter, runtime overhead, and system
 reserve.
 
