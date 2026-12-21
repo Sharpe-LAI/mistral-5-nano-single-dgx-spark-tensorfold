@@ -176,6 +176,51 @@ export HF_TOKEN=hf_your_token
 hf auth login
 ```
 
+## Offline preparation
+
+An offline device cannot use `scripts/prepare.sh`, because that script builds the engine and
+downloads missing artifacts. Prepare the model cache and Docker image on a machine with internet
+access, transfer them, and then use `scripts/prepare-offline.sh` on the offline device.
+
+### On a machine with internet access
+
+```bash
+scripts/prepare.sh
+source scripts/config.sh
+docker save -o /path/mistral-5-nano-image.tar "$IMAGE"
+```
+
+Copy the **complete** Hugging Face repository directory, including `blobs`, `snapshots`, and `refs`,
+not just the snapshot folder. For the default model and cache location:
+
+```bash
+mkdir -p /offline/hf-cache/hub
+cp -a "$HOME/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview" \
+  /offline/hf-cache/hub/
+cp /path/mistral-5-nano-image.tar /offline/
+```
+
+If `DRAFTS=dflash2`, also copy the complete `models--TensorFold--NemoChonk-Nano-95B-A7B-DFlash2`
+directory. Adjust paths when using a custom `HF_CACHE` or `IMAGE`.
+
+### On the offline device
+
+```bash
+scripts/prepare-offline.sh \
+  --model-cache /offline/hf-cache \
+  --image-archive /offline/mistral-5-nano-image.tar
+
+# Start without allowing any network preparation.
+HF_HUB_OFFLINE=1 PREPARE=0 ./start.sh
+```
+
+Omit `--model-cache` when the complete cache is already in the default `HF_CACHE` location.
+The offline script validates every indexed model shard, checks the optional drafter, loads the
+image archive only when the local image is missing or has the wrong TensorFold revision, and
+verifies the image labels. It never downloads weights, builds the engine, or contacts a registry.
+Use `--validate-only` to check the model bundle without Docker. The offline device still needs
+Docker with the NVIDIA runtime and enough disk space for the image and weights.
+
 ## Performance
 
 Run the benchmark on the target Spark after starting the server. No arguments are required:
