@@ -36,6 +36,35 @@ def parse_benchmark_args(module, *argv):
         return module.parse_args()
 
 
+def path_without_docker() -> str:
+    """Return the current PATH with any directory containing a docker binary removed."""
+    parts = []
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        if (Path(directory) / "docker").exists():
+            continue
+        parts.append(directory)
+    return os.pathsep.join(parts)
+
+
+def make_complete_model_cache(root: Path, revision: str) -> Path:
+    """Create a minimal but valid Hugging Face cache layout under ``root``."""
+    cache = root / "hf"
+    repository = cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview"
+    snapshot = repository / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    (repository / "blobs").mkdir()
+    (repository / "blobs" / "dummy.blob").write_bytes(b"blob")
+    (snapshot / "params.json").write_text("{}", encoding="utf-8")
+    (snapshot / "tekken.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors").write_bytes(b"weights")
+    (snapshot / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"tensor": "model.safetensors"}}), encoding="utf-8"
+    )
+    return cache
+
+
 class RepositoryTests(unittest.TestCase):
     def test_required_files(self) -> None:
         required = [
@@ -773,6 +802,97 @@ raise SystemExit(1)
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(config_path.exists(), "declining must not write the config")
+
+    def test_prepare_offline_attempts_image_build_with_docker(self) -> None:
+        # A non-Linux host (simulated with a mock uname) must still attempt the
+        # image build when Docker is present, instead of refusing outright.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            cache = make_complete_model_cache(root, revision)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            marker = root / "build-attempted"
+            (bin_dir / "uname").write_text(
+                '#!/usr/bin/env bash\ncase "$1" in -s) echo Darwin ;; *) echo arm64 ;; esac\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "uname").chmod(0o755)
+            (bin_dir / "docker").write_text(
+                '#!/usr/bin/env bash\nif [[ "$1" == "build" ]]; then touch "$MOCK_DOCKER_MARKER"; fi\nexit 1\n',
+                encoding="utf-8",
+            )
+            (bin_dir / "docker").chmod(0o755)
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PATH": str(bin_dir) + os.pathsep + env["PATH"],
+                    "MODEL_CONFIG": str(root / "nonexistent.env"),
+                    "MODEL_REVISION": revision,
+                    "DRAFTS": "mtp",
+                    "HF_HUB_OFFLINE": "0",
+                    "KERNEL_CACHE": str(root / "kernels"),
+                    "STATE_DIR": str(root / "state"),
+                    "LOG_DIR": str(root / "logs"),
+                    "MOCK_DOCKER_MARKER": str(marker),
+                }
+            )
+            result = subprocess.run(
+                [
+                    str(ROOT / "scripts/prepare-offline.sh"),
+                    "--cache-dir",
+                    str(cache),
+                    "--output",
+                    str(root / "bundle.tar.gz"),
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertTrue(
+                marker.exists(),
+                "docker build was not attempted on a non-Linux host",
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Could not build the image", result.stdout + result.stderr)
+
+    def test_prepare_offline_requires_docker_for_image(self) -> None:
+        # Without Docker the script must fail with a clear, actionable message.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            cache = make_complete_model_cache(root, revision)
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PATH": path_without_docker(),
+                    "MODEL_CONFIG": str(root / "nonexistent.env"),
+                    "MODEL_REVISION": revision,
+                    "DRAFTS": "mtp",
+                    "HF_HUB_OFFLINE": "0",
+                    "KERNEL_CACHE": str(root / "kernels"),
+                    "STATE_DIR": str(root / "state"),
+                    "LOG_DIR": str(root / "logs"),
+                }
+            )
+            result = subprocess.run(
+                [
+                    str(ROOT / "scripts/prepare-offline.sh"),
+                    "--cache-dir",
+                    str(cache),
+                    "--output",
+                    str(root / "bundle.tar.gz"),
+                ],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Docker is required to build the image", result.stdout + result.stderr)
 
     def test_hf_download_standard_library(self) -> None:
         files = {

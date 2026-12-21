@@ -19,9 +19,9 @@ Usage: scripts/prepare-offline.sh [--output FILE.tar.gz] [--image-archive FILE.t
   -h, --help          Show this help.
 
 The bundle contains the required HF cache directories, image.tar, and bundle.json.
-On macOS/Windows, a compatible local image or --image-archive is required because
-the CUDA image is built on Linux. Native Windows users can invoke offline_bundle.py
-with Python 3 directly.
+On Linux the image is built automatically. On macOS the image is built with Docker
+Desktop; if that build fails, build it on Linux or provide --image-archive. Native
+Windows users can invoke offline_bundle.py with Python 3 directly.
 EOF
 }
 
@@ -91,10 +91,15 @@ image_ready() {
 }
 
 if [[ -z "$IMAGE_ARCHIVE" ]] && ! image_ready; then
-  if [[ "$(uname -s 2>/dev/null || echo unknown)" == "Linux" && "$SKIP_PREPARE" == "0" ]]; then
-    ./scripts/prepare.sh --image-only
-  else
-    die "No compatible local Docker image. Build the image on Linux or provide --image-archive"
+  if [[ "$SKIP_PREPARE" != "0" ]]; then
+    die "No compatible local Docker image. Build the image or provide --image-archive"
+  fi
+  command -v docker >/dev/null 2>&1 || die "Docker is required to build the image; install Docker or provide --image-archive"
+  # Build on any platform with Docker. This is expected to work on Linux; on
+  # macOS it uses Docker Desktop and may fail if the base image or toolchain is
+  # unavailable for this platform.
+  if ! ./scripts/prepare.sh --image-only; then
+    die "Could not build the image on $(uname -s 2>/dev/null || echo this platform). Build it on Linux or provide --image-archive"
   fi
 fi
 if [[ -n "$IMAGE_ARCHIVE" && ! -f "$IMAGE_ARCHIVE" ]]; then
