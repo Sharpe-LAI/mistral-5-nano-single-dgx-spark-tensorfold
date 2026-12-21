@@ -2,6 +2,7 @@
 # Build the TensorFold image and download/repair official checkpoints.
 # A snapshot is considered complete only after all indexed files validate.
 set -euo pipefail
+INVOCATION_DIR="$PWD"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 source ./scripts/config.sh
@@ -10,6 +11,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/prepare.sh [--rebuild] [--image-only] [--download-only]
 
+  --cache-dir PATH   Use a different Hugging Face cache directory.
   --rebuild        Rebuild the Docker image without using the build cache.
   --image-only     Build the image but do not download model weights.
   --download-only  Download or repair weights but do not build the image.
@@ -20,8 +22,14 @@ EOF
 REBUILD=0
 DO_IMAGE=1
 DO_DOWNLOAD=1
+CACHE_OVERRIDE=""
 while (($#)); do
   case "$1" in
+    --cache-dir|--model-cache)
+      (($# >= 2)) || die "--cache-dir requires a path"
+      CACHE_OVERRIDE=$2
+      shift
+      ;;
     --rebuild) REBUILD=1 ;;
     --image-only) DO_DOWNLOAD=0 ;;
     --download-only) DO_IMAGE=0 ;;
@@ -31,6 +39,14 @@ while (($#)); do
   shift
 done
 
+if [[ -n "$CACHE_OVERRIDE" ]]; then
+  if [[ "$CACHE_OVERRIDE" != /* ]]; then
+    CACHE_OVERRIDE="$INVOCATION_DIR/$CACHE_OVERRIDE"
+  fi
+  mkdir -p "$CACHE_OVERRIDE"
+  HF_CACHE="$(cd "$CACHE_OVERRIDE" && pwd)"
+  export HF_CACHE
+fi
 [[ "$HF_CACHE" = /* && "$KERNEL_CACHE" = /* ]] || die "HF_CACHE and KERNEL_CACHE must be absolute paths"
 if (( DO_DOWNLOAD )) && ! command -v python3 >/dev/null 2>&1; then
   die "Python 3 is required to validate checkpoint snapshots"
@@ -127,7 +143,14 @@ download_repo() {
   elif python_has_hub; then
     python_download "$force" "$repo_id" "$rev"
   else
-    die "Install the Hugging Face CLI (hf) or Python huggingface_hub to download $label"
+    local args=(--repo-id "$repo_id" --cache-dir "$HF_CACHE")
+    if [[ -n "$rev" ]]; then
+      args+=(--revision "$rev")
+    fi
+    if (( force )); then
+      args+=(--force)
+    fi
+    python3 "$REPO_ROOT/scripts/hf_download.py" "${args[@]}"
   fi
 }
 

@@ -10,9 +10,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from types import SimpleNamespace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +49,7 @@ class RepositoryTests(unittest.TestCase):
             "scripts/prepare.sh",
             "scripts/prepare-offline.sh",
             "scripts/offline_bundle.py",
+            "scripts/hf_download.py",
             "scripts/use-offline.sh",
             "scripts/validate_checkpoint.py",
             "tools/smoke.py",
@@ -75,6 +79,7 @@ class RepositoryTests(unittest.TestCase):
             "tools/check.py",
             "tools/benchmark.py",
             "scripts/offline_bundle.py",
+            "scripts/hf_download.py",
             "scripts/validate_checkpoint.py",
             "tests/test_repo.py",
         ]:
@@ -323,6 +328,135 @@ raise SystemExit(1)
             unset = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
             self.assertEqual(unset.returncode, 0, unset.stderr)
             self.assertEqual(unset.stdout, "from-file")
+
+    def test_prepare_cache_dir_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            revision = "734979ee6f2e51b194a223139ce58b00f7a6dde2"
+            cache = root / "custom-cache"
+            snapshot = cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview/snapshots" / revision
+            snapshot.mkdir(parents=True)
+            (snapshot / "params.json").write_text("{}", encoding="utf-8")
+            (snapshot / "tekken.json").write_text("{}", encoding="utf-8")
+            (snapshot / "model.safetensors").write_bytes(b"weights")
+            (snapshot / "consolidated.safetensors.index.json").write_text(
+                json.dumps({"weight_map": {"tensor": "model.safetensors"}}), encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HOME": str(root / "home"),
+                    "HF_CACHE": str(root / "wrong-cache"),
+                    "KERNEL_CACHE": str(root / "kernels"),
+                    "STATE_DIR": str(root / "state"),
+                    "LOG_DIR": str(root / "logs"),
+                    "MODEL_CONFIG": str(ROOT / "model-config.env"),
+                    "MODEL_REVISION": revision,
+                    "DRAFTS": "mtp",
+                    "HF_HUB_OFFLINE": "0",
+                }
+            )
+            result = subprocess.run(
+                [str(ROOT / "scripts/prepare.sh"), "--download-only", "--cache-dir", str(cache)],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("checkpoint is complete", result.stdout)
+            self.assertFalse((root / "home/.cache/huggingface").exists())
+
+    def test_hf_download_standard_library(self) -> None:
+        files = {
+            "params.json": b"{}",
+            "tekken.json": b"{}",
+            "consolidated.safetensors.index.json": json.dumps(
+                {"weight_map": {"tensor": "model.safetensors"}}
+            ).encode(),
+            "model.safetensors": b"weights",
+        }
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                path = urlparse(self.path).path
+                if path.startswith("/api/models/"):
+                    items = []
+                    for name, content in files.items():
+                        item = {"path": name, "type": "file", "size": len(content)}
+                        if name == "model.safetensors":
+                            item["lfs"] = {"oid": "model-blob"}
+                        items.append(item)
+                    body = json.dumps(items).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                name = path.rsplit("/", 1)[-1]
+                if name not in files:
+                    self.send_error(404)
+                    return
+                content = files[name]
+                start = 0
+                range_header = self.headers.get("Range")
+                if range_header and range_header.startswith("bytes="):
+                    start = int(range_header[6:].split("-")[0])
+                body = content[start:]
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp) / "cache"
+                env = os.environ.copy()
+                env["HF_HUB_OFFLINE"] = "0"
+                env["HOME"] = tmp
+                for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HF_TOKEN_PATH", "HF_HOME"):
+                    env.pop(name, None)
+                command = [
+                    sys.executable,
+                    str(ROOT / "scripts/hf_download.py"),
+                    "--repo-id",
+                    "test-org/test-model",
+                    "--revision",
+                    "rev",
+                    "--cache-dir",
+                    str(cache),
+                    "--endpoint",
+                    f"http://127.0.0.1:{server.server_port}",
+                ]
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                snapshot = cache / "hub/models--test-org--test-model/snapshots/rev"
+                checked = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/validate_checkpoint.py"), str(snapshot), "mistral"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+
+                blob = cache / "hub/models--test-org--test-model/blobs/model-blob"
+                snapshot_file = snapshot / "model.safetensors"
+                snapshot_file.unlink()
+                blob.unlink()
+                partial = blob.with_name(blob.name + ".part")
+                partial.write_bytes(b"we")
+                resumed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                self.assertEqual(snapshot_file.read_bytes(), b"weights")
+                self.assertFalse(partial.exists())
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_dry_run_forwards_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as home:

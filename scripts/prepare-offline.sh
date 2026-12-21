@@ -3,6 +3,7 @@
 # macOS/Linux: Bash. Windows: Git Bash or WSL; native Windows can call
 # scripts/offline_bundle.py create directly with Python 3.
 set -euo pipefail
+INVOCATION_DIR="$PWD"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 source ./scripts/config.sh
@@ -13,7 +14,7 @@ Usage: scripts/prepare-offline.sh [--output FILE.tar.gz] [--image-archive FILE.t
 
   --output FILE       Output bundle path (default: ./mistral-5-nano-offline.tar.gz).
   --image-archive     Use an existing docker save archive instead of docker save.
-  --model-cache       Use a non-default HF cache directory.
+  --cache-dir PATH    Use a non-default HF cache directory (alias: --model-cache).
   --skip-prepare      Do not download weights or build a missing image.
   -h, --help          Show this help.
 
@@ -24,10 +25,10 @@ with Python 3 directly.
 EOF
 }
 
-OUTPUT="$PWD/mistral-5-nano-offline.tar.gz"
+OUTPUT="$INVOCATION_DIR/mistral-5-nano-offline.tar.gz"
+CACHE_DIR="$INVOCATION_DIR/.offline-cache"
 IMAGE_ARCHIVE=""
 SKIP_PREPARE=0
-MODEL_CACHE=""
 while (($#)); do
   case "$1" in
     --output)
@@ -40,9 +41,9 @@ while (($#)); do
       IMAGE_ARCHIVE=$2
       shift 2
       ;;
-    --model-cache)
-      (($# >= 2)) || die "--model-cache requires a path"
-      MODEL_CACHE=$2
+    --cache-dir|--model-cache)
+      (($# >= 2)) || die "--cache-dir requires a path"
+      CACHE_DIR=$2
       shift 2
       ;;
     --skip-prepare)
@@ -59,11 +60,15 @@ while (($#)); do
   esac
 done
 
-if [[ -n "$MODEL_CACHE" ]]; then
-  [[ "$MODEL_CACHE" = /* ]] || die "--model-cache must be an absolute path"
-  HF_CACHE="$MODEL_CACHE"
-  export HF_CACHE
+if [[ "$OUTPUT" != /* ]]; then
+  OUTPUT="$INVOCATION_DIR/$OUTPUT"
 fi
+if [[ "$CACHE_DIR" != /* ]]; then
+  CACHE_DIR="$INVOCATION_DIR/$CACHE_DIR"
+fi
+mkdir -p "$CACHE_DIR"
+HF_CACHE="$(cd "$CACHE_DIR" && pwd)"
+export HF_CACHE
 command -v python3 >/dev/null 2>&1 || die "Python 3 is required"
 
 if (( ! SKIP_PREPARE )); then

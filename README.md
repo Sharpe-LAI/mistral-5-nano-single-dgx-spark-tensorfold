@@ -189,6 +189,10 @@ unnecessary cache metadata to keep the archive as small as practical.
 scripts/prepare-offline.sh --output /path/mistral-5-nano-offline.tar.gz
 ```
 
+The online wrapper stores the Hugging Face cache by default in `./.offline-cache` in the invocation
+directory, not under your home directory. Use `--cache-dir /path/to/cache` (or the alias
+`--model-cache`) to choose another location. `scripts/prepare.sh` also accepts `--cache-dir`.
+
 The default command downloads or repairs missing model weights and, on Linux, builds a missing
 compatible Docker image. To use an existing image archive instead:
 
@@ -208,6 +212,11 @@ Git Bash or WSL on Windows. For native Windows, use Python 3 and invoke
 `scripts/offline_bundle.py create` with the same options; Docker Desktop is needed for `docker save`,
 or provide `--image-archive`.
 
+If neither the `hf` CLI nor Python `huggingface_hub` is installed, `prepare.sh` falls back to
+`scripts/hf_download.py`, which uses only Python's standard library for public repositories. It
+supports resumable `.part` downloads and writes the HF cache layout. For gated or private
+repositories, install `hf` or `huggingface_hub` and configure a Hugging Face token.
+
 ### On the offline device
 
 ```bash
@@ -219,9 +228,9 @@ scripts/use-offline.sh --bundle /path/mistral-5-nano-offline.tar.gz --prepare-on
 
 The offline script safely extracts the bundle, validates every indexed shard, loads `image.tar` only
 when needed, verifies the image labels, and starts with `HF_HUB_OFFLINE=1 PREPARE=0`. It never
-downloads weights, builds the engine, or contacts a registry. Extraction defaults to
-`~/.local/share/mistral-5-nano-offline`; reuse that directory for the same bundle or select a new
-`--work-dir` for a different bundle. The offline device needs Docker with the NVIDIA runtime and
+downloads weights, builds the engine, or contacts a registry. Extraction defaults to `./.offline-bundle`
+in the invocation directory; reuse that directory for the same bundle or select a new `--work-dir`
+for a different bundle. The offline device needs Docker with the NVIDIA runtime and
 enough disk space for the extracted weights and image.
 
 ## Performance
