@@ -279,9 +279,11 @@ the extracted weights and image.
 ### Platform notes
 
 - **The CUDA image is built automatically** when Docker is available. On Linux this is
-  expected to work; on macOS it uses Docker Desktop. If the build fails on your machine,
-  build the image on Linux (e.g. on the Spark) and pass it with `--image-archive`, or
-  supply a compatible local image.
+  expected to work; on macOS it uses Docker Desktop. Docker Desktop caps its build VM at a
+  few GiB, and the CUDA compile can run out of memory there, so `prepare.sh` serializes the
+  build on macOS (`--jobs 1`). If it still fails, raise the Docker Desktop memory limit
+  (Settings → Resources), or build the image on Linux (e.g. on the Spark) and pass it with
+  `--image-archive`, or supply a compatible local image.
 - The shell wrappers run in Bash on macOS/Linux and in Git Bash or WSL on Windows. For
   native Windows, use Python 3 and call `scripts/offline_bundle.py create` directly; Docker
   Desktop is needed for `docker save`, or provide `--image-archive`.
