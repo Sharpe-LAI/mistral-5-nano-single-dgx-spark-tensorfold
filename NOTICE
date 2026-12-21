@@ -1,0 +1,28 @@
+Third-party notices
+
+TensorFold engine
+  https://github.com/ashhart/TensorFold
+  Apache License 2.0. The Docker image includes the upstream LICENSE, NOTICE,
+  THIRD_PARTY_NOTICES.md, and LICENSES directory from the pinned release.
+
+Zig toolchain
+  https://ziglang.org/
+  Downloaded and SHA-256 verified during the image build; retain its license.
+
+NVIDIA PyTorch base image
+  https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch
+  NVIDIA software and container terms apply.
+
+Mistral 5 Nano checkpoint
+  https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview
+  Mistral 5 Ecosystem Open-Weight License. Weights are downloaded separately
+  and are not redistributed in this Git repository.
+
+Optional DFlash2 drafter
+  https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2
+  Mistral 5 Ecosystem Open-Weight License; downloaded only when DRAFTS=dflash2.
+
+Technical references consulted
+  https://github.com/AlexanderYW/NemoChonk-Nano-95B-A7B-Single-DGX-Spark-TensorFold
+  https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold
+  https://github.com/mistral/Mistral5-NemoChonk-Preview
