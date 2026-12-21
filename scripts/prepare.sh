@@ -160,7 +160,7 @@ validate_snapshot() {
 
 ensure_snapshot() {
   local repo_id=$1 rev=$2 label=$3 kind=$4 sub=$5
-  local output
+  local output rc=0
 
   if [[ ! -d "$sub" ]]; then
     log "Snapshot directory does not exist yet; downloading $label"
@@ -168,8 +168,7 @@ ensure_snapshot() {
     log "$label is complete: $sub"
     return
   else
-    printf '%s\n' "$output" >&2
-    log "Incomplete $label; attempting to repair: $sub"
+    log "Snapshot incomplete; resuming download: $sub"
   fi
 
   if [[ "$HF_HUB_OFFLINE" == "1" ]]; then
@@ -181,7 +180,12 @@ ensure_snapshot() {
     die "Only $avail GB free on $HF_CACHE; at least $MIN_FREE_GB GB is recommended"
   fi
 
-  if ! download_repo "$repo_id" "$rev" "$label" 0; then
+  download_repo "$repo_id" "$rev" "$label" 0 || rc=$?
+  if (( rc == 130 )); then
+    log "Download interrupted; rerun to resume from .part files"
+    exit 130
+  fi
+  if (( rc != 0 )); then
     die "Download failed for $label; check the network and rerun scripts/prepare.sh"
   fi
   if output=$(validate_snapshot "$sub" "$kind" 2>&1); then
@@ -191,7 +195,12 @@ ensure_snapshot() {
   printf '%s\n' "$output" >&2
 
   log "Normal download did not complete the snapshot; forcing a fresh download"
-  if ! download_repo "$repo_id" "$rev" "$label" 1; then
+  download_repo "$repo_id" "$rev" "$label" 1 || rc=$?
+  if (( rc == 130 )); then
+    log "Forced download interrupted; rerun to resume from .part files"
+    exit 130
+  fi
+  if (( rc != 0 )); then
     die "Forced download failed for $label"
   fi
   if output=$(validate_snapshot "$sub" "$kind" 2>&1); then
