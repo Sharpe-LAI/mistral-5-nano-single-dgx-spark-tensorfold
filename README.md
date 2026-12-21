@@ -177,13 +177,56 @@ python3 tools/benchmark.py \
   --runs 3
 ```
 
-The default report contains decode at concurrency **1, 2, 3, and 4**, followed by prefill at
-**4K, 8K, 16K, 32K, 64K, 128K, and 256K**. It uses prose, temperature **1**, thinking **on**,
-and **top_k 20**. The default heading is therefore:
+By default the report benchmarks **TensorFold MTP on and MTP off**, with decode at concurrency
+**1, 2, 3, and 4**, followed by prefill at **4K, 8K, 16K, 32K, 64K, 128K, and 256K**. It uses
+prose, temperature **1**, thinking **on**, and **top_k 20**. Headings identify the backend and
+MTP state, for example:
 
 ```text
-Decode (Mistral 5 Nano, Prose · temp 1 · thinking on · top_k 20)
+Decode (Mistral 5 Nano · tensorfold MTP on, Prose · temp 1 · thinking on · top_k 20)
 ```
+
+Use `--mtp on`, `--mtp off`, or `--mtp both` to select the TensorFold modes. TensorFold receives
+the request-level `draft` switch. The server must have MTP available for the `on` run.
+
+### Parallel preflight check
+
+Before benchmarking, the script tries to read the effective `--parallel` value from the
+`nemochonk-nano-tf` Docker container. If Docker inspection is unavailable, it falls back to
+`PARALLEL` in `model-config.env` (or `MODEL_CONFIG`). By default it requires that value to equal
+the **largest requested concurrency**. For the default ×1–×4 report, set `PARALLEL=4` and restart
+the server first. Lower concurrency levels are valid subsets of that capacity.
+
+```bash
+# Fail clearly instead of benchmarking with an unsuitable server setting.
+python3 tools/benchmark.py --concurrency 1 2 3 4
+
+# Explicitly permit a larger server pool, or skip the check for a remote server.
+python3 tools/benchmark.py --allow-larger-parallel
+python3 tools/benchmark.py --skip-parallel-check
+```
+
+### Optional vLLM comparison
+
+Provide working vLLM endpoints to include a baseline in the same Markdown report. Use separate
+endpoints because vLLM MTP is configured on the server, not by the TensorFold request field:
+
+```bash
+python3 tools/benchmark.py \
+  --url http://127.0.0.1:18300 \
+  --model nemochonk-nano-95b \
+  --api-key '<tensorfold-api-key>' \
+  --vllm-url 'http://<vllm-mtp-on-address>:8000' \
+  --vllm-no-mtp-url 'http://<vllm-mtp-off-address>:8000' \
+  --vllm-model nemochonk-nano-95b \
+  --runs 3
+```
+
+`--vllm-url` must point to a working vLLM server **with MTP enabled**; `--vllm-no-mtp-url` must
+point to a working vLLM server **with MTP disabled**. Use `--vllm-api-key` if that server requires
+authentication. The script does not start vLLM or verify its installation; both endpoints must
+already be running with the same model and comparable serving settings. No vLLM installation is
+verified in this development environment.
 
 Stdout is Markdown with the requested columns: **Concurrency, Aggregate tok/s, Per-stream
 tok/s, TTFT** for decode and **Context, Prefill tok/s, TTFT, Prompt tokens** for prefill.
@@ -204,6 +247,7 @@ python3 tools/benchmark.py --skip-decode --contexts 4096 8192 16384
 python3 tools/benchmark.py --label 'My model' --top-k 20 --no-thinking
 ```
 
+`--container` changes the container inspected for the parallel preflight check.
 `--runs N` reports the median of N repetitions. `--timeout` sets the per-request timeout.
 The full default prefill sweep can take a long time on a 1M-context model; start with a
 smaller `--contexts` list. If the API key was generated automatically, pass its contents

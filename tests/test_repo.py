@@ -15,6 +15,16 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def load_benchmark_module():
+    spec = importlib.util.spec_from_file_location("benchmark_under_test", ROOT / "tools/benchmark.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load benchmark module")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 class RepositoryTests(unittest.TestCase):
     def test_required_files(self) -> None:
         required = [
@@ -124,11 +134,7 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn("[dry-run]", result.stdout)
 
     def test_benchmark_markdown_format(self) -> None:
-        spec = importlib.util.spec_from_file_location("benchmark_under_test", ROOT / "tools/benchmark.py")
-        self.assertIsNotNone(spec)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
+        module = load_benchmark_module()
         args = SimpleNamespace(
             label="Mistral 5 Nano",
             no_thinking=False,
@@ -145,6 +151,42 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("| 4K | 1,944.0 | 2.42 s | 4,120 |", report)
         prefill_only = module.render_markdown(args, [], [(4096, (1944.0, 2.42, 4120))])
         self.assertNotIn("## Decode", prefill_only)
+
+    def test_benchmark_parallel_and_mtp_checks(self) -> None:
+        module = load_benchmark_module()
+        parallel_args = SimpleNamespace(
+            concurrency=[1, 2, 3, 4],
+            container="test-container",
+            skip_parallel_check=False,
+            allow_larger_parallel=False,
+        )
+        module.docker_parallel = lambda _container: 1
+        with self.assertRaises(RuntimeError):
+            module.check_parallel(parallel_args)
+        module.docker_parallel = lambda _container: 4
+        module.check_parallel(parallel_args)
+        module.docker_parallel = lambda _container: 8
+        parallel_args.allow_larger_parallel = True
+        module.check_parallel(parallel_args)
+
+        payload_args = SimpleNamespace(
+            model="nemochonk-nano-95b",
+            no_thinking=False,
+            reasoning_effort="high",
+            temperature=1.0,
+            top_p=1.0,
+            top_k=20,
+        )
+        tensor_target = module.Target("tensorfold", "off", "http://localhost", "model", None)
+        tensor_payload = module.payload_for(payload_args, [], 16, tensor_target)
+        self.assertFalse(tensor_payload["draft"])
+        tensor_target.mode = "on"
+        tensor_payload = module.payload_for(payload_args, [], 16, tensor_target)
+        self.assertTrue(tensor_payload["draft"])
+        vllm_target = module.Target("vllm", "on", "http://localhost", "model", None)
+        vllm_payload = module.payload_for(payload_args, [], 16, vllm_target)
+        self.assertNotIn("draft", vllm_payload)
+        self.assertNotIn("chat_template_kwargs", vllm_payload)
 
 
 if __name__ == "__main__":
