@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -104,6 +105,128 @@ def build_config_text(rec: dict) -> str:
     )
 
 
+# The four memory-related settings the fit check can propose.
+_MEMORY_KEYS = ("CONTEXT", "PARALLEL", "PROMPT_CACHE_GIB", "DRAFTS")
+# Mirrors the line grammar scripts/config.sh accepts (optional export, KEY=value).
+_CONFIG_LINE_RE = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+def _recommended_values(rec: dict) -> dict:
+    return {
+        "CONTEXT": str(rec["context"]),
+        "PARALLEL": str(rec["parallel"]),
+        "PROMPT_CACHE_GIB": f"{rec['prompt_cache_gib']:g}",
+        "DRAFTS": rec["drafts"],
+    }
+
+
+def _strip_config_value(raw: str) -> str:
+    """Strip surrounding quotes and a trailing comment, mirroring config.sh."""
+    value = raw.strip()
+    match = re.match(r'^"([^"]*)"\s*(?:#.*)?$', value)
+    if match:
+        return match.group(1)
+    match = re.match(r"^'([^']*)'\s*(?:#.*)?$", value)
+    if match:
+        return match.group(1)
+    return value.split("#", 1)[0].strip()
+
+
+def read_config_values(path: Path, keys) -> dict:
+    """Return the first-set value for each key present in the config file."""
+    values = {}
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return values
+    for line in content.splitlines():
+        match = _CONFIG_LINE_RE.match(line)
+        if not match:
+            continue
+        key = match.group(2)
+        if key in keys and key not in values:
+            values[key] = _strip_config_value(match.group(3))
+    return values
+
+
+def set_config_value(content: str, key: str, value: str) -> str:
+    """Update the first occurrence of KEY, preserving its prefix, or append it."""
+    lines = content.splitlines()
+    for index, line in enumerate(lines):
+        match = _CONFIG_LINE_RE.match(line)
+        if match and match.group(2) == key:
+            lines[index] = f"{match.group(1)}{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    return "\n".join(lines) + "\n"
+
+
+def merge_recommended_config(path: Path, rec: dict) -> int:
+    """Write the four recommended settings into an existing config, keeping the rest."""
+    recommended = _recommended_values(rec)
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"Could not read {path}: {exc}", file=sys.stderr)
+        return 1
+    for key in _MEMORY_KEYS:
+        content = set_config_value(content, key, recommended[key])
+    try:
+        path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        print(f"Could not write {path}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Updated {path} with the recommended settings")
+    return 0
+
+
+def update_config_interactively(path: Path, rec: dict) -> int:
+    """Ask per setting whether to replace an existing value with the recommendation."""
+    recommended = _recommended_values(rec)
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"Could not read {path}: {exc}", file=sys.stderr)
+        return 1
+    existing = read_config_values(path, _MEMORY_KEYS)
+
+    changed = False
+    interrupted = False
+    for key in _MEMORY_KEYS:
+        target = recommended[key]
+        if key in existing:
+            current = existing[key]
+            if current == target:
+                continue
+            prompt = f"Replace {key}={current} with {key}={target}? [y/N] "
+        else:
+            prompt = f"Add {key}={target} (currently not set)? [y/N] "
+        try:
+            answer = input(prompt)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            print("Stopped; no changes were written.")
+            interrupted = True
+            break
+        if answer.strip().lower() in ("y", "yes"):
+            content = set_config_value(content, key, target)
+            changed = True
+
+    if interrupted:
+        return 0
+    if not changed:
+        print("No changes were written.")
+        return 0
+    try:
+        path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        print(f"Could not write {path}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Updated {path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-gb", type=float, default=128.0, help="Target memory in GB")
@@ -193,16 +316,19 @@ def main() -> int:
     if args.no_prompt:
         return 0
 
+    if args.config_path.exists():
+        # An existing config is updated in place: with --write the four settings
+        # are merged without asking, otherwise each differing setting is offered
+        # individually ("Replace X with Y?").
+        if args.write:
+            return merge_recommended_config(args.config_path, rec)
+        return update_config_interactively(args.config_path, rec)
+
     if args.write:
         answer = "y"
     else:
         try:
-            if args.config_path.exists():
-                answer = input(
-                    f"{args.config_path} already exists. Overwrite with the recommended config? [y/N] "
-                )
-            else:
-                answer = input(f"Write the recommended config to {args.config_path}? [y/N] ")
+            answer = input(f"Write the recommended config to {args.config_path}? [y/N] ")
         except (EOFError, KeyboardInterrupt):
             print()
             print("Not writing the config.")

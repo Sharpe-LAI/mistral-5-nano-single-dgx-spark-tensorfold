@@ -160,9 +160,12 @@ python3 scripts/check_memory.py --target-gb 100 # check a different capacity
 python3 scripts/check_memory.py --json          # machine-readable output
 ```
 
-When a configuration is recommended, the script asks whether to write it to `model-config.env`
-(`CONTEXT`, `PARALLEL`, `PROMPT_CACHE_GIB`, `DRAFTS`); other settings keep their defaults. Use
-`--write` to skip the prompt or `--config-path` to choose a different file.
+When a configuration is recommended, the script offers to write it to `model-config.env`
+(`CONTEXT`, `PARALLEL`, `PROMPT_CACHE_GIB`, `DRAFTS`). If that file already exists, the script
+reads it and asks per setting — "Replace `CONTEXT=<existing>` with `CONTEXT=<recommended>`?" —
+updating only the settings you accept and preserving comments and every other line. Use
+`--write` to apply the four settings to an existing file without asking, or `--config-path` to
+choose a different file.
 
 `./start.sh` runs this check automatically the first time you start without a `model-config.env`
 (interactive terminals only; skipped for `DRY_RUN=1` and non-interactive starts).
