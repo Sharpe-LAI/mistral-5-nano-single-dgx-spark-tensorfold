@@ -235,6 +235,26 @@ enough disk space for the extracted weights and image.
 
 ## Performance
 
+### Memory Fit Check
+
+Before running the model on a DGX Spark (128GB RAM), verify that your configuration fits:
+
+```bash
+python3 scripts/check_memory.py --context 1048576 --parallel 1 --prompt-cache-gib 16 --drafts mtp
+```
+
+This script estimates memory usage by separating:
+- **Weights**: Model checkpoint size (~59GB for Mistral 5 Nano)
+- **KV cache**: Depends on context length and parallel streams
+- **Prompt cache**: User-configured cache budget
+- **Drafter**: Memory for MTP or DFlash2 speculative decoding
+- **Runtime overhead**: CUDA graphs, buffers, etc.
+- **Reserve**: Memory kept free for the system
+
+The script reports whether the configuration fits within 128GB and provides suggestions if it exceeds the target.
+
+### Benchmarking
+
 Run the benchmark on the target Spark after starting the server. No arguments are required:
 
 ```bash
