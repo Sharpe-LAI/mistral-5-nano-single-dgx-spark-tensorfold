@@ -3,9 +3,10 @@
 
 Default workload:
   - TensorFold MTP on and off;
-  - decode at concurrency 1, 2, 3, and 4;
-  - prefill at 4K, 8K, 16K, 32K, 64K, 128K, and 256K;
-  - prose, temperature 1, thinking on, top_k 20.
+  - decode prose and Python at concurrency 1, 2, 3, and 4;
+  - prefill at 4K, 8K, 16K, 32K, 64K, and 128K;
+  - temperature 1, thinking on, top_k 20;
+  - three decode repetitions and one prefill repetition by default.
 
 Optional vLLM endpoints can be supplied for an MTP-on and/or MTP-off baseline.
 Only the Python standard library is required. Progress goes to stderr so stdout
@@ -43,6 +44,10 @@ class Target:
     url: str
     model: str
     api_key: str | None
+
+
+DEFAULT_WORKLOADS = ["prose", "python"]
+DEFAULT_CONTEXTS = [4096, 8192, 16384, 32768, 65536, 131072]
 
 
 def request_headers(api_key: str | None, stream: bool = True) -> dict[str, str]:
@@ -182,11 +187,25 @@ def payload_for(
     }
 
 
-def decode_once(args: argparse.Namespace, index: int, target: Target) -> Result:
-    prompt = (
-        "Write a concise prose paragraph about unified memory and large "
-        f"mixture-of-experts inference. Request {index}."
-    )
+def workload_prompt(workload: str, index: int) -> str:
+    if workload == "prose":
+        return (
+            "Write a concise prose paragraph about unified memory and large "
+            f"mixture-of-experts inference. Request {index}."
+        )
+    if workload == "python":
+        return f"""Implement a production-ready, thread-safe TTL cache in Python 3.11+ for request {index}.
+Include generic typing, an OrderedDict-based store, per-entry expiration, atomic get/set/delete/clear
+operations, safe cleanup, hit/miss/eviction metrics, and optional JSON persistence with atomic file
+replacement. Handle malformed data, clock changes, and lock contention. Provide complete docstrings,
+type annotations, a usage example, and comprehensive unittest/pytest tests for expiration, concurrency,
+serialization, and edge cases. Return substantial complete code and tests, not a short outline or sketch;
+continue through all requested sections so the implementation reaches the completion-token limit."""
+    raise ValueError(f"Unknown workload: {workload}")
+
+
+def decode_once(args: argparse.Namespace, index: int, target: Target, workload: str) -> Result:
+    prompt = workload_prompt(workload, index)
     return stream_chat(
         target.url,
         payload_for(args, [{"role": "user", "content": prompt}], args.max_tokens, target),
@@ -199,12 +218,13 @@ def decode_level(
     args: argparse.Namespace,
     concurrency: int,
     target: Target,
+    workload: str,
 ) -> tuple[float, float, float]:
     measurements: list[tuple[float, float, float]] = []
     for _ in range(args.runs):
         started = time.perf_counter()
         with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-            futures = [pool.submit(decode_once, args, index, target) for index in range(concurrency)]
+            futures = [pool.submit(decode_once, args, index, target, workload) for index in range(concurrency)]
             results = [future.result() for future in futures]
         wall = time.perf_counter() - started
         aggregate = sum(result.completion_tokens for result in results) / max(wall, 1e-9)
@@ -221,7 +241,7 @@ def prefill_level(
 ) -> tuple[float, float, int]:
     prompt = " ".join(f"tok{index}" for index in range(target_tokens)) + "\nReply with OK."
     measurements: list[tuple[float, float, int]] = []
-    for _ in range(args.runs):
+    for _ in range(args.prefill_runs):
         result = stream_chat(
             target.url,
             payload_for(args, [{"role": "user", "content": prompt}], 1, target),
@@ -347,7 +367,7 @@ def context_label(tokens: int) -> str:
 
 def render_markdown(
     args: argparse.Namespace,
-    decode_rows: list[tuple[int, tuple[float, float, float]]],
+    decode_rows: dict[str, list[tuple[int, tuple[float, float, float]]]] | list[tuple[int, tuple[float, float, float]]],
     prefill_rows: list[tuple[int, tuple[float, float, int]]],
     target: Target | None = None,
 ) -> str:
@@ -356,16 +376,22 @@ def render_markdown(
         label += f" · {target.backend} MTP {target.mode}"
     thinking = "off" if args.no_thinking else "on"
     lines: list[str] = []
-    if decode_rows:
+    workload_rows = list(decode_rows.items()) if isinstance(decode_rows, dict) else [("prose", decode_rows)]
+    for workload, rows in workload_rows:
+        if not rows:
+            continue
+        if lines:
+            lines.append("")
+        workload_label = "Prose" if workload == "prose" else "Python" if workload == "python" else workload.capitalize()
         lines.extend(
             [
-                f"## Decode ({label}, Prose · temp {args.temperature:g} · thinking {thinking} · top_k {args.top_k})",
+                f"## Decode ({label}, {workload_label} · temp {args.temperature:g} · thinking {thinking} · top_k {args.top_k})",
                 "",
                 "| Concurrency | Aggregate tok/s | Per-stream tok/s | TTFT |",
                 "|---:|---:|---:|---:|",
             ]
         )
-        for concurrency, (aggregate, per_stream, ttft_ms) in decode_rows:
+        for concurrency, (aggregate, per_stream, ttft_ms) in rows:
             lines.append(f"| ×{concurrency} | {aggregate:,.1f} | {per_stream:,.1f} | {ttft_ms:,.0f} ms |")
 
     if prefill_rows:
@@ -389,8 +415,9 @@ def render_markdown(
             "",
             "Measured with `tools/benchmark.py`. Aggregate is total completion tokens divided by wall time; "
             "per-stream is aggregate divided by concurrency; TTFT is the mean time to the first streamed "
-            "content/reasoning token. Prefill tok/s is prompt tokens divided by TTFT. Results use the median "
-            "of `--runs`. If usage is omitted by a compatible server, whitespace token count is a fallback. "
+            "content/reasoning token. Prefill tok/s is prompt tokens divided by TTFT. Decode results use the "
+            "median of `--runs`; prefill results use the median of `--prefill-runs`. "
+            "If usage is omitted by a compatible server, whitespace token count is a fallback. "
             "TensorFold MTP state is selected per request; vLLM MTP state must be configured on its endpoint.",
             "",
         ]
@@ -405,14 +432,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--label", default="Mistral 5 Nano", help="Model name used in report headings")
     parser.add_argument("--api-key", default=os.environ.get("TENSORFOLD_API_KEY"))
     parser.add_argument("--mtp", choices=["on", "off", "both"], default="both")
+    parser.add_argument("--workloads", nargs="+", choices=["prose", "python"], default=None)
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 2, 3, 4])
     parser.add_argument(
         "--contexts",
         type=int,
         nargs="+",
-        default=[4096, 8192, 16384, 32768, 65536, 131072, 262144],
+        default=None,
     )
-    parser.add_argument("--runs", type=int, default=1, help="Number of repetitions; report the median")
+    parser.add_argument("--runs", type=int, default=3, help="Decode repetitions; report the median")
+    parser.add_argument("--prefill-runs", type=int, default=1, help="Prefill repetitions; report the median")
     parser.add_argument("--max-tokens", type=int, default=256, help="Decode completion-token limit")
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--top-p", type=float, default=1.0)
@@ -430,8 +459,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--vllm-model", default=os.environ.get("VLLM_MODEL"))
     parser.add_argument("--vllm-api-key", default=os.environ.get("VLLM_API_KEY"))
     args = parser.parse_args()
-    if args.runs < 1 or args.max_tokens < 1 or args.timeout <= 0:
-        parser.error("--runs, --max-tokens, and --timeout must be positive")
+    if args.workloads is None:
+        args.workloads = DEFAULT_WORKLOADS.copy()
+    else:
+        args.workloads = list(dict.fromkeys(args.workloads))
+    # None selects the safe defaults. An explicit --contexts list may include
+    # values above 128K; no larger context is ever added automatically.
+    if args.contexts is None:
+        args.contexts = DEFAULT_CONTEXTS.copy()
+    if args.runs < 1 or args.prefill_runs < 1 or args.max_tokens < 1 or args.timeout <= 0:
+        parser.error("--runs, --prefill-runs, --max-tokens, and --timeout must be positive")
     if any(value < 1 for value in args.concurrency + args.contexts):
         parser.error("concurrency and context values must be positive")
     if args.skip_decode and args.skip_prefill:
@@ -471,17 +508,14 @@ def main() -> int:
             if not args.vllm_no_mtp_url:
                 print("No vLLM MTP-off endpoint supplied; skipping that baseline", file=sys.stderr)
 
-        reports: list[tuple[Target, list, list]] = []
+        reports: list[tuple[Target, dict, list]] = []
         for target in targets:
-            decode_rows: list[tuple[int, tuple[float, float, float]]] = []
+            decode_rows: dict[str, list[tuple[int, tuple[float, float, float]]]] = {
+                workload: [] for workload in args.workloads
+            }
             prefill_rows: list[tuple[int, tuple[float, float, int]]] = []
-            if not args.skip_decode:
-                for concurrency in args.concurrency:
-                    print(
-                        f"Benchmarking {target.backend} MTP {target.mode} decode ×{concurrency}...",
-                        file=sys.stderr,
-                    )
-                    decode_rows.append((concurrency, decode_level(args, concurrency, target)))
+            # Prefill is intentionally run once per engine/MTP target, not once
+            # per decode workload.
             if not args.skip_prefill:
                 for target_tokens in args.contexts:
                     print(
@@ -489,6 +523,16 @@ def main() -> int:
                         file=sys.stderr,
                     )
                     prefill_rows.append((target_tokens, prefill_level(args, target_tokens, target)))
+            if not args.skip_decode:
+                for workload in args.workloads:
+                    for concurrency in args.concurrency:
+                        print(
+                            f"Benchmarking {target.backend} MTP {target.mode} {workload} decode ×{concurrency}...",
+                            file=sys.stderr,
+                        )
+                        decode_rows[workload].append(
+                            (concurrency, decode_level(args, concurrency, target, workload))
+                        )
             reports.append((target, decode_rows, prefill_rows))
     except (urllib.error.URLError, RuntimeError, ValueError, KeyError, TimeoutError, OSError) as exc:
         print(f"Benchmark failed: {exc}", file=sys.stderr)

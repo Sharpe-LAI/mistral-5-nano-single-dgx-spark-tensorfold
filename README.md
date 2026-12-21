@@ -178,27 +178,27 @@ hf auth login
 
 ## Performance
 
-Run the benchmark on the target Spark after starting the server:
+Run the benchmark on the target Spark after starting the server. No arguments are required:
 
 ```bash
-python3 tools/benchmark.py \
-  --url http://127.0.0.1:18300 \
-  --model nemochonk-nano-95b \
-  --api-key '<your-api-key>' \
-  --runs 3
+python3 tools/benchmark.py
 ```
 
-By default the report benchmarks **TensorFold MTP on and MTP off**, with decode at concurrency
-**1, 2, 3, and 4**, followed by prefill at **4K, 8K, 16K, 32K, 64K, 128K, and 256K**. It uses
-prose, temperature **1**, thinking **on**, and **top_k 20**. Headings identify the backend and
-MTP state, for example:
+The defaults use both **prose and Python** decode workloads at concurrency **1, 2, 3, and 4**,
+followed by prefill at **4K, 8K, 16K, 32K, 64K, and 128K**. Decode uses **3 repetitions** and
+reports the median; prefill uses **1 repetition** by default. Sampling remains temperature **1**,
+thinking **on**, and **top_k 20**. Headings identify the backend, MTP state, and workload:
 
 ```text
 Decode (Mistral 5 Nano · tensorfold MTP on, Prose · temp 1 · thinking on · top_k 20)
+Decode (Mistral 5 Nano · tensorfold MTP on, Python · temp 1 · thinking on · top_k 20)
 ```
 
 Use `--mtp on`, `--mtp off`, or `--mtp both` to select the TensorFold modes. TensorFold receives
 the request-level `draft` switch. The server must have MTP available for the `on` run.
+Use `--workloads prose python` to select multiple decode workloads; the default is both.
+The Python workload is a substantial TTL-cache implementation task with tests, typing, persistence,
+concurrency handling, and enough requested detail to generate a long code completion.
 
 ### Parallel preflight check
 
@@ -241,32 +241,49 @@ verified in this development environment.
 
 Stdout is Markdown with the requested columns: **Concurrency, Aggregate tok/s, Per-stream
 tok/s, TTFT** for decode and **Context, Prefill tok/s, TTFT, Prompt tokens** for prefill.
+Decode results are reported in separate Prose and Python tables for every engine and MTP configuration.
+Prefill is run only once per engine and MTP configuration, never once per decode workload.
 Paste newly generated tables below this section when you have new measurements from your Spark.
 The supplied benchmark results are included under **Measured results** below.
+Default prefill contexts never exceed 128K. Larger contexts are used only when explicitly supplied
+with `--contexts`, for example `--contexts 262144`.
 
 Useful options:
 
 ```bash
+# Default: both workloads, three decode runs, and one prefill run.
+python3 tools/benchmark.py
+
 # Quick decode-only run at selected concurrency levels.
 python3 tools/benchmark.py --skip-prefill --concurrency 1 2 4
 
+# Python-only decode benchmark.
+python3 tools/benchmark.py --workloads python --skip-prefill
+
 # Quick prefill-only run at selected context sizes.
-python3 tools/benchmark.py --skip-decode --contexts 4096 8192 16384
+python3 tools/benchmark.py --skip-decode --contexts 4096 8192 16384 --prefill-runs 1
+
+# Explicitly request a larger context; this is never a default.
+python3 tools/benchmark.py --skip-decode --contexts 262144
 
 # Change the report label, sampling, or thinking behavior.
 python3 tools/benchmark.py --label 'My model' --top-k 20 --no-thinking
 ```
 
 `--container` changes the container inspected for the parallel preflight check.
-`--runs N` reports the median of N repetitions. `--timeout` sets the per-request timeout.
+`--runs N` sets decode repetitions (default 3) and reports their median.
+`--prefill-runs N` sets prefill repetitions (default 1) and reports their median.
+`--timeout` sets the per-request timeout.
 The full default prefill sweep can take a long time on a 1M-context model; start with a
 smaller `--contexts` list. If the API key was generated automatically, pass its contents
 with `--api-key` or export `TENSORFOLD_API_KEY` first.
 
-### Measured results
+### Measured results (previous prose-only run)
 
 The following results were provided as benchmark output. They are included as measured results;
-no additional benchmark run is claimed in this development environment.
+they predate the Python-workload and default context/repetition changes. New default runs produce
+separate Prose and Python tables, three decode repetitions, one prefill repetition, and prefill
+contexts only through 128K unless larger contexts are explicitly requested.
 
 #### Decode (Mistral 5 Nano · tensorfold MTP on, Prose · temp 1 · thinking on · top_k 20)
 
