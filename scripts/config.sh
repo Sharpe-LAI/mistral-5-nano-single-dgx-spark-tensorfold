@@ -1,9 +1,20 @@
 # shellcheck shell=bash disable=SC2034
 # Shared configuration for the Mistral 5 Nano single-Spark TensorFold recipe.
-# Environment variables win over .env; .env is parsed as data and is never executed.
+# Environment variables win over model-config.env; config files are parsed as data.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if [[ -f "$REPO_ROOT/.env" ]]; then
+CONFIG_FILE="${MODEL_CONFIG:-}"
+if [[ -z "$CONFIG_FILE" ]]; then
+  if [[ -f "$REPO_ROOT/model-config.env" ]]; then
+    CONFIG_FILE="$REPO_ROOT/model-config.env"
+  elif [[ -f "$REPO_ROOT/.env" ]]; then
+    CONFIG_FILE="$REPO_ROOT/.env"
+  else
+    CONFIG_FILE="$REPO_ROOT/model-config.env"
+  fi
+fi
+
+if [[ -f "$CONFIG_FILE" ]]; then
   while IFS= read -r _line || [[ -n "$_line" ]]; do
     [[ "$_line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
     _key=${BASH_REMATCH[2]}
@@ -18,9 +29,9 @@ if [[ -f "$REPO_ROOT/.env" ]]; then
     if [[ ! -v "$_key" ]]; then
       export "$_key=$_value"
     fi
-  done < "$REPO_ROOT/.env"
+  done < "$CONFIG_FILE"
 fi
-unset _line _key _value
+unset _line _key _value CONFIG_FILE
 
 # Official Mistral 5 Nano checkpoint. The pin is the snapshot used by the
 # dedicated SM12.1 TensorFold NemoChonk backend; override it deliberately.
@@ -46,18 +57,14 @@ BASE_IMAGE="${BASE_IMAGE:-nvcr.io/nvidia/pytorch:26.07-py3}"
 IMAGE="${IMAGE:-tensorfold-nemochonk:main-${TF_REF:0:7}-sm${TF_SM}}"
 CONTAINER_NAME="${CONTAINER_NAME:-nemochonk-nano-tf}"
 
-# Safe network default. TensorFold requires an API key for a non-loopback bind.
-if [[ -n "${TENSORFOLD_API_KEY:-}" ]]; then
-  HOST="${HOST:-0.0.0.0}"
-else
-  HOST="${HOST:-127.0.0.1}"
-fi
-PORT="${PORT:-8888}"
+# LAN access is the requested default. start.sh requires or generates an API key.
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-18300}"
 SERVED_NAME="${SERVED_NAME:-nemochonk-nano-95b}"
 
 # Serving defaults for a 128 GB DGX Spark/GX10.
-CONTEXT="${CONTEXT:-131072}"
-PARALLEL="${PARALLEL:-4}"
+CONTEXT="${CONTEXT:-1048576}"
+PARALLEL="${PARALLEL:-1}"
 PROMPT_CACHE_GIB="${PROMPT_CACHE_GIB:-16}"
 MAX_TOKENS="${MAX_TOKENS:-32768}"
 TEMPERATURE="${TEMPERATURE:-1.0}"
@@ -80,6 +87,8 @@ HF_CACHE="${HF_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}}"
 KERNEL_CACHE="${KERNEL_CACHE:-$HOME/.cache/tensorfold-nemochonk}"
 STATE_DIR="${STATE_DIR:-$HOME/.local/state/nemochonk-nano-tf}"
 LOG_DIR="${LOG_DIR:-$HOME/.cache/tensorfold-nemochonk/logs}"
+API_KEY_FILE="${API_KEY_FILE:-$STATE_DIR/api_key}"
+AUTO_GENERATE_API_KEY="${AUTO_GENERATE_API_KEY:-1}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-1800}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-30}"
 FOREGROUND="${FOREGROUND:-0}"

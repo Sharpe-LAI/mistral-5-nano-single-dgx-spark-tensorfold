@@ -43,7 +43,26 @@ done
 [[ "$HF_CACHE" = /* && "$KERNEL_CACHE" = /* ]] || die "HF_CACHE and KERNEL_CACHE must be absolute paths"
 
 if [[ "$HOST" == "0.0.0.0" || "$HOST" == "::" ]] && [[ -z "${TENSORFOLD_API_KEY:-}" ]]; then
-  die "Refusing a non-loopback bind without TENSORFOLD_API_KEY; use the default HOST=127.0.0.1 or configure a key"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf 'API key: will be generated on the first real start\n'
+  elif [[ "$AUTO_GENERATE_API_KEY" == "1" ]]; then
+    command -v python3 >/dev/null 2>&1 || die "Python 3 is required to generate an API key"
+    mkdir -p "$STATE_DIR"
+    if [[ -s "$API_KEY_FILE" ]]; then
+      IFS= read -r TENSORFOLD_API_KEY < "$API_KEY_FILE" || true
+    fi
+    if [[ -z "${TENSORFOLD_API_KEY:-}" ]]; then
+      TENSORFOLD_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+      (umask 077; printf '%s\n' "$TENSORFOLD_API_KEY" > "$API_KEY_FILE")
+    fi
+    export TENSORFOLD_API_KEY
+    log "API key is stored in $API_KEY_FILE"
+  else
+    die "Non-loopback access requires TENSORFOLD_API_KEY or AUTO_GENERATE_API_KEY=1"
+  fi
+fi
+if [[ "$DRY_RUN" != "1" && ( "$HOST" == "0.0.0.0" || "$HOST" == "::" ) && -z "${TENSORFOLD_API_KEY:-}" ]]; then
+  die "Refusing a non-loopback bind without TENSORFOLD_API_KEY"
 fi
 
 API_HOST="$HOST"
@@ -84,6 +103,8 @@ done < <(env)
 KEY_ARGS=()
 if [[ -n "${TENSORFOLD_API_KEY:-}" ]]; then
   export TENSORFOLD_API_KEY
+fi
+if [[ -n "${TENSORFOLD_API_KEY:-}" || "$HOST" == "0.0.0.0" || "$HOST" == "::" ]]; then
   KEY_ARGS=(-e TENSORFOLD_API_KEY)
 fi
 

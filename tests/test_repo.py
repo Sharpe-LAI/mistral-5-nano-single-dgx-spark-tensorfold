@@ -17,6 +17,7 @@ class RepositoryTests(unittest.TestCase):
         required = [
             "Dockerfile",
             "README.md",
+            "model-config.env.example",
             "start.sh",
             "stop.sh",
             "status.sh",
@@ -55,7 +56,7 @@ class RepositoryTests(unittest.TestCase):
                 [
                     "bash",
                     "-c",
-                    'source ./scripts/config.sh; printf "%s|%s|%s|%s|%s" "$MODEL_ID" "$DRAFTS" "$HOST" "$PORT" "$CONTEXT"',
+                    'source ./scripts/config.sh; printf "%s|%s|%s|%s|%s|%s|%s" "$MODEL_ID" "$DRAFTS" "$HOST" "$PORT" "$CONTEXT" "$PARALLEL" "$PROMPT_CACHE_GIB"',
                 ],
                 cwd=ROOT,
                 env=env,
@@ -65,8 +66,33 @@ class RepositoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 result.stdout,
-                "mistralai/NemoChonk-Nano-95B-A7B-Preview|mtp|127.0.0.1|8888|131072",
+                "mistralai/NemoChonk-Nano-95B-A7B-Preview|mtp|0.0.0.0|18300|1048576|1|16",
             )
+
+    def test_alternate_model_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "custom.env"
+            config.write_text(
+                "HOST=127.0.0.1\nPORT=19001\nCONTEXT=65536\nPARALLEL=2\nPROMPT_CACHE_GIB=4\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["MODEL_CONFIG"] = str(config)
+            for name in ("HOST", "PORT", "CONTEXT", "PARALLEL", "PROMPT_CACHE_GIB"):
+                env.pop(name, None)
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source ./scripts/config.sh; printf "%s|%s|%s|%s|%s" "$HOST" "$PORT" "$CONTEXT" "$PARALLEL" "$PROMPT_CACHE_GIB"',
+                ],
+                cwd=ROOT,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.stdout, "127.0.0.1|19001|65536|2|4")
 
     def test_dry_run_forwards_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as home:
