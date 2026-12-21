@@ -45,6 +45,7 @@ class RepositoryTests(unittest.TestCase):
             "start.sh",
             "stop.sh",
             "status.sh",
+            "uninstall.sh",
             "scripts/config.sh",
             "scripts/prepare.sh",
             "scripts/prepare-offline.sh",
@@ -64,6 +65,7 @@ class RepositoryTests(unittest.TestCase):
             "start.sh",
             "stop.sh",
             "status.sh",
+            "uninstall.sh",
             "scripts/config.sh",
             "scripts/prepare.sh",
             "scripts/prepare-offline.sh",
@@ -508,6 +510,82 @@ raise SystemExit(1)
             self.assertIn("Download interrupted", result.stdout + result.stderr)
             self.assertNotIn("check the network", result.stdout + result.stderr)
             self.assertIn("Snapshot incomplete; resuming download", result.stdout)
+
+    def test_uninstall_removes_only_recipe_resources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hf_cache = root / "hf-cache"
+            model_repo = hf_cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview"
+            other_repo = hf_cache / "hub/models--other--unrelated-model"
+            model_repo.mkdir(parents=True)
+            other_repo.mkdir(parents=True)
+            (model_repo / "dummy").write_text("x", encoding="utf-8")
+            (other_repo / "dummy").write_text("x", encoding="utf-8")
+            state_dir = root / "state"
+            log_dir = root / "logs"
+            state_dir.mkdir()
+            log_dir.mkdir()
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HF_CACHE": str(hf_cache),
+                    "STATE_DIR": str(state_dir),
+                    "LOG_DIR": str(log_dir),
+                    "MODEL_CONFIG": str(root / "nonexistent.env"),
+                    "MODEL_ID": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+                    "DRAFTS": "mtp",
+                    "CONTAINER_NAME": "test-uninstall-nonexistent-container",
+                    "IMAGE": "test-uninstall-nonexistent-image:latest",
+                }
+            )
+            env.pop("KERNEL_CACHE", None)
+            result = subprocess.run(
+                [str(ROOT / "uninstall.sh"), "--yes"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(model_repo.exists(), "recipe model weights must be removed")
+            self.assertTrue(other_repo.exists(), "unrelated HF cache models must be kept")
+            self.assertFalse(state_dir.exists(), "state directory must be removed")
+            self.assertFalse(log_dir.exists(), "log directory must be removed")
+
+    def test_uninstall_dry_run_removes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hf_cache = root / "hf-cache"
+            model_repo = hf_cache / "hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview"
+            model_repo.mkdir(parents=True)
+            (model_repo / "dummy").write_text("x", encoding="utf-8")
+            state_dir = root / "state"
+            state_dir.mkdir()
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HF_CACHE": str(hf_cache),
+                    "STATE_DIR": str(state_dir),
+                    "LOG_DIR": str(root / "logs"),
+                    "MODEL_CONFIG": str(root / "nonexistent.env"),
+                    "MODEL_ID": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+                    "DRAFTS": "mtp",
+                    "CONTAINER_NAME": "test-uninstall-nonexistent-container",
+                    "IMAGE": "test-uninstall-nonexistent-image:latest",
+                }
+            )
+            env.pop("KERNEL_CACHE", None)
+            result = subprocess.run(
+                [str(ROOT / "uninstall.sh"), "--dry-run"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Dry run", result.stdout)
+            self.assertTrue(model_repo.exists(), "dry run must not remove weights")
+            self.assertTrue(state_dir.exists(), "dry run must not remove state")
 
     def test_hf_download_standard_library(self) -> None:
         files = {

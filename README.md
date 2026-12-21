@@ -18,6 +18,7 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [Uninstall](#uninstall)
 - [Configuration](#configuration)
 - [Memory fit check](#memory-fit-check)
 - [Start arguments](#start-arguments)
@@ -56,6 +57,22 @@ DRY_RUN=1 ./start.sh
   **when an API key is supplied**. The local health check uses `http://127.0.0.1:18300`.
 - The first build is slow because it compiles the SM12.1 CUDA kernels.
 - The checkpoint is approximately **59 GiB** on disk.
+
+## Uninstall
+
+`./uninstall.sh` removes the resources this recipe owns: the container, the Docker image, the
+downloaded model weights, and the state/log directories. It only touches resources created by
+this recipe — **other Hugging Face models in the same cache are never removed**.
+
+```bash
+./uninstall.sh --dry-run   # preview what would be removed (removes nothing)
+./uninstall.sh              # asks for confirmation before deleting
+./uninstall.sh --yes        # skip the confirmation prompt
+```
+
+Options: `--keep-weights` keeps the ~59 GiB download for a later reinstall; `--keep-image`
+keeps the Docker image. The CUDA kernel cache and any offline bundle files/directories are left
+in place; the script prints their locations for optional manual cleanup.
 
 ## Configuration
 
