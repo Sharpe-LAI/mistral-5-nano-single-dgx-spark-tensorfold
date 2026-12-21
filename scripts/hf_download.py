@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +36,98 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPENER = urllib.request.build_opener(SafeRedirect())
+
+
+def _fmt_bytes(n: float) -> str:
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024.0:
+            if unit == "B":
+                return f"{int(n)} B"
+            return f"{n:.1f} {unit}"
+        n /= 1024.0
+    return f"{n:.1f} PB"
+
+
+def _fmt_time(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
+
+
+class DownloadProgress:
+    """Render download progress to stderr.
+
+    Uses an in-place bar on a TTY and periodic lines otherwise. Progress is
+    suppressed entirely when ``quiet`` is true.
+    """
+
+    def __init__(self, total_files: int, total_bytes: int, quiet: bool = False):
+        self.total_files = total_files
+        self.total_bytes = total_bytes
+        self.files_done = 0
+        self.bytes_done = 0
+        self.current_file = ""
+        self.current_bytes = 0
+        self.quiet = quiet
+        self.tty = sys.stderr.isatty() and not quiet
+        self._last = 0.0
+        self._start = time.time()
+
+    def update(self, current_bytes: int) -> None:
+        self.current_bytes = current_bytes
+        self._render()
+
+    def file_complete(self, file_bytes: int) -> None:
+        self.files_done += 1
+        self.bytes_done += file_bytes
+        self.current_bytes = 0
+        self._render(force=True)
+        if self.tty:
+            sys.stderr.write("\n")
+        sys.stderr.flush()
+
+    def _render(self, force: bool = False) -> None:
+        if self.quiet:
+            return
+        now = time.time()
+        if self.tty:
+            if not force and now - self._last < 0.4:
+                return
+            self._last = now
+        else:
+            if not force and now - self._last < 5.0:
+                return
+            self._last = now
+        done = self.bytes_done + self.current_bytes
+        if self.total_bytes > 0:
+            pct = min(100.0, done / self.total_bytes * 100.0)
+        else:
+            pct = 0.0
+        elapsed = now - self._start
+        speed = done / elapsed if elapsed > 0 else 0.0
+        remaining = max(0.0, self.total_bytes - done)
+        eta = remaining / speed if speed > 0 else 0.0
+        file_label = f"[{self.files_done + 1}/{self.total_files}] {self.current_file}"
+        if self.tty:
+            bar_len = 28
+            filled = int(bar_len * pct / 100.0) if self.total_bytes > 0 else 0
+            bar = "#" * filled + "-" * (bar_len - filled)
+            line = (
+                f"\r[{bar}] {pct:5.1f}% | {_fmt_bytes(done)}/{_fmt_bytes(self.total_bytes)} | "
+                f"{_fmt_bytes(speed)}/s | ETA {_fmt_time(eta)} | {file_label}"
+            )
+            sys.stderr.write(line)
+        else:
+            line = (
+                f"Progress: {pct:.1f}% ({_fmt_bytes(done)}/{_fmt_bytes(self.total_bytes)}) "
+                f"{_fmt_bytes(speed)}/s ETA {_fmt_time(eta)} | {file_label}"
+            )
+            sys.stderr.write(line + "\n")
+        sys.stderr.flush()
 
 
 def token_value(cache: Path) -> str | None:
@@ -126,7 +219,7 @@ def link_snapshot(blob: Path, snapshot: Path) -> None:
             shutil.copyfile(blob, snapshot)
 
 
-def download_blob(url: str, blob: Path, expected: int | None, token: str | None, force: bool) -> None:
+def download_blob(url: str, blob: Path, expected: int | None, token: str | None, force: bool, on_bytes=None) -> None:
     if not force and valid_file(blob, expected):
         return
     blob.parent.mkdir(parents=True, exist_ok=True)
@@ -146,12 +239,16 @@ def download_blob(url: str, blob: Path, expected: int | None, token: str | None,
     try:
         with OPENER.open(request, timeout=120) as response:
             append = existing > 0 and getattr(response, "status", 200) == 206
+            current = existing
             with partial.open("ab" if append else "wb") as output:
                 while True:
                     chunk = response.read(8 * 1024 * 1024)
                     if not chunk:
                         break
                     output.write(chunk)
+                    current += len(chunk)
+                    if on_bytes is not None:
+                        on_bytes(current)
     except urllib.error.HTTPError as exc:
         if exc.code == 416 and expected is not None and existing == expected:
             os.replace(partial, blob)
@@ -167,7 +264,7 @@ def download_blob(url: str, blob: Path, expected: int | None, token: str | None,
     os.replace(partial, blob)
 
 
-def download_file(item: dict, repo_id: str, revision: str, repository: Path, snapshot: Path, token: str | None, force: bool, endpoint: str) -> None:
+def download_file(item: dict, repo_id: str, revision: str, repository: Path, snapshot: Path, token: str | None, force: bool, endpoint: str, on_bytes=None) -> None:
     relative = item["path"]
     expected = expected_size(item)
     snapshot_file = snapshot / relative
@@ -181,7 +278,7 @@ def download_file(item: dict, repo_id: str, revision: str, repository: Path, sna
         f"{endpoint.rstrip('/')}/{urllib.parse.quote(repo_id, safe='/')}"
         f"/resolve/{urllib.parse.quote(revision, safe='')}/{urllib.parse.quote(relative, safe='/')}"
     )
-    download_blob(url, blob, expected, token, force)
+    download_blob(url, blob, expected, token, force, on_bytes=on_bytes)
     link_snapshot(blob, snapshot_file)
 
 
@@ -192,6 +289,7 @@ def main() -> int:
     parser.add_argument("--cache-dir", required=True)
     parser.add_argument("--endpoint", default="https://huggingface.co")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--quiet", action="store_true", help="Suppress progress output")
     args = parser.parse_args()
     if os.environ.get("HF_HUB_OFFLINE") == "1":
         print("HF download error: HF_HUB_OFFLINE=1 prevents downloading", file=sys.stderr)
@@ -206,8 +304,12 @@ def main() -> int:
         snapshot = repository / "snapshots" / revision
         token = token_value(cache)
         files = list_files(args.repo_id, revision, token, args.endpoint)
+        total_bytes = sum(expected_size(item) or 0 for item in files)
+        progress = DownloadProgress(len(files), total_bytes, quiet=args.quiet)
         for item in files:
-            download_file(item, args.repo_id, revision, repository, snapshot, token, args.force, args.endpoint)
+            progress.current_file = item["path"]
+            download_file(item, args.repo_id, revision, repository, snapshot, token, args.force, args.endpoint, on_bytes=progress.update)
+            progress.file_complete(expected_size(item) or 0)
         refs = repository / "refs"
         refs.mkdir(parents=True, exist_ok=True)
         (refs / "main").write_text(revision + "\n", encoding="utf-8")

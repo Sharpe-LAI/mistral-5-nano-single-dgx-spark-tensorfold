@@ -12,10 +12,114 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
 EXCLUDED_PARTS = {".no_exist", ".locks", "__pycache__", ".DS_Store"}
+
+
+def _fmt_bytes(n: float) -> str:
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024.0:
+            if unit == "B":
+                return f"{int(n)} B"
+            return f"{n:.1f} {unit}"
+        n /= 1024.0
+    return f"{n:.1f} PB"
+
+
+def _fmt_time(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
+
+
+class BundleProgress:
+    """Render bundle-creation progress to stderr.
+
+    Uses an in-place bar on a TTY and periodic lines otherwise. Progress is
+    suppressed entirely when ``quiet`` is true.
+    """
+
+    def __init__(self, total_bytes: int, quiet: bool = False):
+        self.total_bytes = total_bytes
+        self.done_bytes = 0
+        self.current_bytes = 0
+        self.current_name = ""
+        self.quiet = quiet
+        self.tty = sys.stderr.isatty() and not quiet
+        self._last = 0.0
+        self._start = time.time()
+
+    def update(self, current_bytes: int) -> None:
+        self.current_bytes = current_bytes
+        self._render()
+
+    def file_complete(self, file_bytes: int) -> None:
+        self.done_bytes += file_bytes
+        self.current_bytes = 0
+        self._render(force=True)
+        if self.tty:
+            sys.stderr.write("\n")
+        sys.stderr.flush()
+
+    def _render(self, force: bool = False) -> None:
+        if self.quiet:
+            return
+        now = time.time()
+        if self.tty:
+            if not force and now - self._last < 0.4:
+                return
+            self._last = now
+        else:
+            if not force and now - self._last < 5.0:
+                return
+            self._last = now
+        done = self.done_bytes + self.current_bytes
+        if self.total_bytes > 0:
+            pct = min(100.0, done / self.total_bytes * 100.0)
+        else:
+            pct = 0.0
+        elapsed = now - self._start
+        speed = done / elapsed if elapsed > 0 else 0.0
+        remaining = max(0.0, self.total_bytes - done)
+        eta = remaining / speed if speed > 0 else 0.0
+        if self.tty:
+            bar_len = 28
+            filled = int(bar_len * pct / 100.0) if self.total_bytes > 0 else 0
+            bar = "#" * filled + "-" * (bar_len - filled)
+            line = (
+                f"\r[{bar}] {pct:5.1f}% | {_fmt_bytes(done)}/{_fmt_bytes(self.total_bytes)} | "
+                f"{_fmt_bytes(speed)}/s | ETA {_fmt_time(eta)} | {self.current_name}"
+            )
+            sys.stderr.write(line)
+        else:
+            line = (
+                f"Bundling: {pct:.1f}% ({_fmt_bytes(done)}/{_fmt_bytes(self.total_bytes)}) "
+                f"{_fmt_bytes(speed)}/s ETA {_fmt_time(eta)} | {self.current_name}"
+            )
+            sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+
+
+class _CountingFile:
+    """File wrapper that reports bytes read to a progress object."""
+
+    def __init__(self, fileobj, progress: BundleProgress):
+        self._file = fileobj
+        self._progress = progress
+        self._read = 0
+
+    def read(self, size: int = -1):
+        data = self._file.read(size)
+        self._read += len(data)
+        self._progress.update(self._read)
+        return data
 
 
 def repo_dir(cache: Path, repo_id: str) -> Path:
@@ -50,7 +154,66 @@ def archive_filter(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
     return info
 
 
-def add_repository(bundle: tarfile.TarFile, cache: Path, repo_id: str) -> None:
+def _compute_total(source: Path) -> int:
+    """Sum the data bytes that will be written to the tarball for ``source``.
+
+    Symlinks and directories contribute no data bytes, matching the size that
+    tarfile stores for those entry types.
+    """
+    total = 0
+    try:
+        if source.is_symlink():
+            return 0
+        if source.is_file():
+            total += source.stat().st_size
+        elif source.is_dir():
+            for child in source.iterdir():
+                if child.name in EXCLUDED_PARTS:
+                    continue
+                total += _compute_total(child)
+    except OSError:
+        return total
+    return total
+
+
+def _repo_total(repository: Path) -> int:
+    total = 0
+    for name in ("blobs", "snapshots", "refs"):
+        source = repository / name
+        if source.is_dir():
+            total += _compute_total(source)
+    return total
+
+
+def _stream_add(bundle: tarfile.TarFile, source: Path, arcname: str, progress: BundleProgress) -> None:
+    """Add ``source`` to the tarball with byte-level progress reporting.
+
+    Directories are added as entries and then recursed into, mirroring
+    ``tarfile.TarFile.add(..., recursive=True)`` while reporting progress.
+    """
+    if any(part in EXCLUDED_PARTS for part in PurePosixPath(arcname).parts):
+        return
+    source = Path(source)
+    tarinfo = bundle.gettarinfo(str(source), arcname=arcname)
+    if tarinfo is None:
+        return
+    if tarinfo.isreg():
+        with source.open("rb") as fileobj:
+            bundle.addfile(tarinfo, fileobj=_CountingFile(fileobj, progress))
+        progress.file_complete(tarinfo.size)
+    elif tarinfo.isdir():
+        bundle.addfile(tarinfo)
+        progress.file_complete(0)
+        for child in sorted(source.iterdir()):
+            if child.name in EXCLUDED_PARTS:
+                continue
+            _stream_add(bundle, child, f"{arcname}/{child.name}", progress)
+    else:
+        bundle.addfile(tarinfo)
+        progress.file_complete(tarinfo.size)
+
+
+def add_repository(bundle: tarfile.TarFile, cache: Path, repo_id: str, progress: BundleProgress) -> None:
     repository = repo_dir(cache, repo_id)
     if not repository.is_dir():
         raise RuntimeError(f"Hugging Face repository directory is missing: {repository}")
@@ -60,8 +223,9 @@ def add_repository(bundle: tarfile.TarFile, cache: Path, repo_id: str) -> None:
             if name == "refs":
                 continue
             raise RuntimeError(f"Required HF cache directory is missing: {source}")
-        arcname = PurePosixPath("hf-cache/hub") / repository.name / name
-        bundle.add(str(source), arcname=str(arcname), recursive=True, filter=archive_filter)
+        arcname = str(PurePosixPath("hf-cache/hub") / repository.name / name)
+        progress.current_name = arcname
+        _stream_add(bundle, source, arcname, progress)
 
 
 def create(args: argparse.Namespace) -> None:
@@ -72,6 +236,7 @@ def create(args: argparse.Namespace) -> None:
     validate_snapshot(model_snapshot, "mistral")
 
     drafter_revision = ""
+    drafter_repo = None
     if args.drafts == "dflash2":
         drafter_repo = repo_dir(cache, args.drafter_id)
         drafter_revision = resolve_revision(drafter_repo, args.drafter_revision)
@@ -88,6 +253,7 @@ def create(args: argparse.Namespace) -> None:
         else:
             if not shutil.which("docker"):
                 raise RuntimeError("Docker is required to save the image, or provide --image-archive")
+            print("Saving Docker image to archive...", file=sys.stderr)
             image_archive = temporary_path / "image.tar"
             subprocess.run(
                 ["docker", "save", "-o", str(image_archive), args.image],
@@ -108,6 +274,15 @@ def create(args: argparse.Namespace) -> None:
         metadata_path = temporary_path / "bundle.json"
         metadata_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+        total_bytes = (
+            metadata_path.stat().st_size
+            + image_archive.stat().st_size
+            + _repo_total(model_repo)
+        )
+        if drafter_repo is not None:
+            total_bytes += _repo_total(drafter_repo)
+        progress = BundleProgress(total_bytes, quiet=bool(getattr(args, "quiet", False)))
+
         descriptor, temporary_output = tempfile.mkstemp(
             prefix=output.name + ".", suffix=".tmp", dir=output.parent
         )
@@ -115,11 +290,13 @@ def create(args: argparse.Namespace) -> None:
         try:
             with tarfile.open(temporary_output, "w:gz", compresslevel=9) as bundle:
                 bundle.dereference = False
-                bundle.add(str(metadata_path), arcname="bundle.json")
-                bundle.add(str(image_archive), arcname="image.tar")
-                add_repository(bundle, cache, args.model_id)
-                if args.drafts == "dflash2":
-                    add_repository(bundle, cache, args.drafter_id)
+                progress.current_name = "bundle.json"
+                _stream_add(bundle, metadata_path, "bundle.json", progress)
+                progress.current_name = "image.tar"
+                _stream_add(bundle, image_archive, "image.tar", progress)
+                add_repository(bundle, cache, args.model_id, progress)
+                if drafter_repo is not None:
+                    add_repository(bundle, cache, args.drafter_id, progress)
             os.replace(temporary_output, output)
         finally:
             if os.path.exists(temporary_output):
@@ -201,6 +378,7 @@ def parse_args() -> argparse.Namespace:
     create_parser.add_argument("--tf-sm", required=True)
     create_parser.add_argument("--image-archive")
     create_parser.add_argument("--output", required=True)
+    create_parser.add_argument("--quiet", action="store_true", help="Suppress progress output")
 
     extract_parser = subparsers.add_parser("extract", help="Safely extract an offline bundle")
     extract_parser.add_argument("--bundle", required=True)
