@@ -632,6 +632,22 @@ raise SystemExit(1)
         # is 256K, which only fits at x1, so the recommendation must be x1.
         self.assertIn("Recommended: 256K context, x1", result.stdout)
 
+    def test_check_memory_sweeps_prompt_cache(self) -> None:
+        # The report must vary the prompt-cache budget (8 and 32 GiB) at a fixed
+        # context/concurrency, and the 32 GiB cache must not fit at the 1M context.
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_memory.py"), "--no-prompt"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1M ctx, x1, 8 GiB cache", result.stdout)
+        self.assertIn("✗ 1M ctx, x1, 32 GiB cache", result.stdout)
+        self.assertIn("✓ 256K ctx, x1, 32 GiB cache", result.stdout)
+        # The cache sweep must not change the recommendation away from the default.
+        self.assertIn("Recommended: 1M context, x1, 16 GiB cache", result.stdout)
+
     def test_check_memory_json_output(self) -> None:
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/check_memory.py"), "--json", "--no-prompt"],

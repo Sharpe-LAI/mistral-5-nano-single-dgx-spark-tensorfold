@@ -40,10 +40,20 @@ _CONTEXTS_BY_PARALLEL = {
     3: (262144, 131072),
     4: (262144, 131072, 65536),
 }
+# Prompt-cache sweep: the matrix above uses the 16 GiB default. These extra
+# configurations hold context/concurrency fixed and vary the prompt-cache budget
+# to show how much cache still fits at a large (1M) versus a reduced (256K)
+# context. The KV cache and prompt cache compete for the same memory.
+_CACHE_SWEEP_CONTEXTS = (1048576, 262144)
+_CACHE_SWEEP_SIZES_GIB = (8.0, 32.0)
 CONFIGS_TO_CHECK = [
     (context, parallel, _PROMPT_CACHE_GIB, _DRAFTS)
     for parallel in sorted(_CONTEXTS_BY_PARALLEL)
     for context in _CONTEXTS_BY_PARALLEL[parallel]
+] + [
+    (context, 1, cache_gib, _DRAFTS)
+    for context in _CACHE_SWEEP_CONTEXTS
+    for cache_gib in _CACHE_SWEEP_SIZES_GIB
 ]
 
 
@@ -130,10 +140,20 @@ def main() -> int:
 
     use_color = sys.stdout.isatty()
     fitting = [r for r in results if r["fits"]]
-    # Recommend the largest context that fits; among equal contexts prefer the
-    # lowest concurrency (the memory-efficient default).
+    # Recommend the largest context that fits. Ties break toward the lowest
+    # concurrency and the default prompt-cache budget, so the cache sweep never
+    # changes the recommendation away from the default configuration.
     recommended = (
-        min(fitting, key=lambda r: (-r["context"], r["parallel"])) if fitting else None
+        min(
+            fitting,
+            key=lambda r: (
+                -r["context"],
+                r["parallel"],
+                abs(r["prompt_cache_gib"] - _PROMPT_CACHE_GIB),
+            ),
+        )
+        if fitting
+        else None
     )
 
     print("Mistral 5 Nano memory fit check")
