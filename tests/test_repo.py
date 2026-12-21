@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +37,7 @@ class RepositoryTests(unittest.TestCase):
             "status.sh",
             "scripts/config.sh",
             "scripts/prepare.sh",
+            "scripts/validate_checkpoint.py",
             "tools/smoke.py",
             "tools/check.py",
             "tools/benchmark.py",
@@ -56,7 +58,13 @@ class RepositoryTests(unittest.TestCase):
                 subprocess.run(["bash", "-n", str(ROOT / name)], check=True)
 
     def test_python_syntax(self) -> None:
-        for name in ["tools/smoke.py", "tools/check.py", "tools/benchmark.py", "tests/test_repo.py"]:
+        for name in [
+            "tools/smoke.py",
+            "tools/check.py",
+            "tools/benchmark.py",
+            "scripts/validate_checkpoint.py",
+            "tests/test_repo.py",
+        ]:
             with self.subTest(script=name):
                 source = (ROOT / name).read_text(encoding="utf-8")
                 compile(source, name, "exec")
@@ -66,11 +74,12 @@ class RepositoryTests(unittest.TestCase):
             env = os.environ.copy()
             env["HOME"] = home
             env.pop("TENSORFOLD_API_KEY", None)
+            env.pop("HF_HUB_OFFLINE", None)
             result = subprocess.run(
                 [
                     "bash",
                     "-c",
-                    'source ./scripts/config.sh; printf "%s|%s|%s|%s|%s|%s|%s" "$MODEL_ID" "$DRAFTS" "$HOST" "$PORT" "$CONTEXT" "$PARALLEL" "$PROMPT_CACHE_GIB"',
+                    'source ./scripts/config.sh; printf "%s|%s|%s|%s|%s|%s|%s|%s" "$MODEL_ID" "$DRAFTS" "$HOST" "$PORT" "$CONTEXT" "$PARALLEL" "$PROMPT_CACHE_GIB" "$HF_HUB_OFFLINE"',
                 ],
                 cwd=ROOT,
                 env=env,
@@ -80,8 +89,39 @@ class RepositoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 result.stdout,
-                "mistralai/NemoChonk-Nano-95B-A7B-Preview|mtp|0.0.0.0|18300|1048576|1|16",
+                "mistralai/NemoChonk-Nano-95B-A7B-Preview|mtp|0.0.0.0|18300|1048576|1|16|0",
             )
+
+    def test_checkpoint_validator_detects_missing_shards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "params.json").write_text("{}", encoding="utf-8")
+            (root / "tekken.json").write_text("{}", encoding="utf-8")
+            shards = [f"consolidated-{index:05d}-of-00004.safetensors" for index in range(1, 5)]
+            for shard in shards:
+                (root / shard).write_bytes(b"weights")
+            index = {
+                "weight_map": {
+                    f"tensor_{index}": shard for index, shard in enumerate(shards)
+                }
+            }
+            (root / "consolidated.safetensors.index.json").write_text(
+                json.dumps(index), encoding="utf-8"
+            )
+            command = [sys.executable, str(ROOT / "scripts/validate_checkpoint.py"), str(root), "mistral"]
+            complete = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(complete.returncode, 0, complete.stderr)
+
+            (root / shards[0]).unlink()
+            missing = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("missing file", missing.stderr)
+            self.assertIn(shards[0], missing.stderr)
+
+            (root / shards[0]).write_bytes(b"")
+            empty = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(empty.returncode, 0)
+            self.assertIn("empty file", empty.stderr)
 
     def test_alternate_model_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -87,6 +87,7 @@ another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 | `API_KEY_FILE` | `$HOME/.local/state/nemochonk-nano-tf/api_key` | File used for an automatically generated key; created with mode `600`. |
 | `AUTO_GENERATE_API_KEY` | `1` | `1` generates a missing key for a non-loopback bind; `0` requires you to configure one. |
 | `TENSORFOLD_MEMORY_RESERVE_GIB` | `8` | Memory reserve passed to TensorFold. |
+| `HF_HUB_OFFLINE` | `0` | `0` allows interrupted downloads to resume or be repaired; `1` forces offline mode and prevents repair. |
 | `TF_NEMOCHONK_GRAPHS` | `1` | Enable TensorFold CUDA graph capture. |
 | `TF_NEMOCHONK_SHORTLIST` | `1` | Enable the draft shortlist. |
 | `TF_NEMOCHONK_MTP` | `1` | Enable the checkpoint's built-in MTP path. |
@@ -287,6 +288,9 @@ docker logs -f nemochonk-nano-tf
 ```
 
 - **Build or download fails:** check network access, the pinned revisions, and free disk.
+- **Interrupted download:** run `scripts/prepare.sh` again. It validates every indexed shard,
+  resumes missing files, and only forces a fresh download if normal repair is insufficient.
+  If `HF_HUB_OFFLINE=1`, set it to `0` first so the repair can access the network.
 - **Server exits during loading:** inspect the last 40 log lines and available memory.
 - **Port already in use:** choose another `PORT` or stop the other service.
 - **API authentication fails:** check `TENSORFOLD_API_KEY` and the generated `API_KEY_FILE`.

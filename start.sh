@@ -153,9 +153,11 @@ if [[ "$PREPARE" != "0" ]]; then
 fi
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Image $IMAGE is missing; run scripts/prepare.sh"
-[[ -f "$model_sub/params.json" ]] || die "Model snapshot is missing: $model_sub; run scripts/prepare.sh"
+python3 "$REPO_ROOT/scripts/validate_checkpoint.py" "$model_sub" mistral || \
+  die "Model snapshot is incomplete or invalid: $model_sub; run scripts/prepare.sh to repair it"
 if [[ "$DRAFTS" == "dflash2" ]]; then
-  [[ -f "$drafter_sub/model.safetensors" ]] || die "Drafter snapshot is missing: $drafter_sub"
+  python3 "$REPO_ROOT/scripts/validate_checkpoint.py" "$drafter_sub" drafter || \
+    die "Drafter snapshot is incomplete or invalid: $drafter_sub; run scripts/prepare.sh to repair it"
 fi
 
 if [[ "$MODE" == "restart" ]] && running; then
