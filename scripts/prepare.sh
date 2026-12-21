@@ -2,7 +2,8 @@
 # Build the TensorFold image and download/repair official checkpoints.
 # A snapshot is considered complete only after all indexed files validate.
 set -euo pipefail
-cd "$(dirname "$(readlink -f "$0")")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
 source ./scripts/config.sh
 
 usage() {
@@ -37,7 +38,12 @@ fi
 mkdir -p "$HF_CACHE" "$KERNEL_CACHE" "$STATE_DIR" "$LOG_DIR"
 
 free_gb() {
-  df -BG --output=avail "$1" 2>/dev/null | tail -1 | tr -dc '0-9' || true
+  python3 - "$1" <<'PY'
+import shutil
+import sys
+
+print(int(shutil.disk_usage(sys.argv[1]).free / (1024**3)))
+PY
 }
 
 build_image() {

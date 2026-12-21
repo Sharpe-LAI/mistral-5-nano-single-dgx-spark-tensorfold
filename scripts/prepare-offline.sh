@@ -1,33 +1,38 @@
 #!/usr/bin/env bash
-# Prepare a model and Docker image for a device without internet access.
-# This script never downloads weights, builds the engine, or contacts a registry.
+# Run on an online machine to create one compressed offline bundle.
+# macOS/Linux: Bash. Windows: Git Bash or WSL; native Windows can call
+# scripts/offline_bundle.py create directly with Python 3.
 set -euo pipefail
-cd "$(dirname "$(readlink -f "$0")")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
 source ./scripts/config.sh
 
 usage() {
   cat <<'EOF'
-Usage: scripts/prepare-offline.sh [--model-cache PATH] [--image-archive PATH] [--validate-only]
+Usage: scripts/prepare-offline.sh [--output FILE.tar.gz] [--image-archive FILE.tar] [--skip-prepare]
 
-  --model-cache PATH     HF cache containing hub/models--... directories.
-  --image-archive PATH   docker save archive to load if the image is missing/stale.
-  --validate-only        Validate the local model and skip Docker image handling.
-  -h, --help             Show this help.
+  --output FILE       Output bundle path (default: ./mistral-5-nano-offline.tar.gz).
+  --image-archive     Use an existing docker save archive instead of docker save.
+  --model-cache       Use a non-default HF cache directory.
+  --skip-prepare      Do not download weights or build a missing image.
+  -h, --help          Show this help.
 
-The default HF_CACHE is used when --model-cache is omitted. The image must have
-labels matching TF_REF and TF_SM from scripts/config.sh. After preparation, start with:
-  HF_HUB_OFFLINE=1 PREPARE=0 ./start.sh
+The bundle contains the required HF cache directories, image.tar, and bundle.json.
+On macOS/Windows, a compatible local image or --image-archive is required because
+the CUDA image is built on Linux. Native Windows users can invoke offline_bundle.py
+with Python 3 directly.
 EOF
 }
 
-MODEL_CACHE=""
+OUTPUT="$PWD/mistral-5-nano-offline.tar.gz"
 IMAGE_ARCHIVE=""
-VALIDATE_ONLY=0
+SKIP_PREPARE=0
+MODEL_CACHE=""
 while (($#)); do
   case "$1" in
-    --model-cache)
-      (($# >= 2)) || die "--model-cache requires a path"
-      MODEL_CACHE=$2
+    --output)
+      (($# >= 2)) || die "--output requires a path"
+      OUTPUT=$2
       shift 2
       ;;
     --image-archive)
@@ -35,8 +40,13 @@ while (($#)); do
       IMAGE_ARCHIVE=$2
       shift 2
       ;;
-    --validate-only)
-      VALIDATE_ONLY=1
+    --model-cache)
+      (($# >= 2)) || die "--model-cache requires a path"
+      MODEL_CACHE=$2
+      shift 2
+      ;;
+    --skip-prepare)
+      SKIP_PREPARE=1
       shift
       ;;
     -h|--help)
@@ -54,46 +64,45 @@ if [[ -n "$MODEL_CACHE" ]]; then
   HF_CACHE="$MODEL_CACHE"
   export HF_CACHE
 fi
-# Make the offline intent explicit even if model-config.env says otherwise.
-export HF_HUB_OFFLINE=1
-command -v python3 >/dev/null 2>&1 || die "Python 3 is required to validate the local checkpoint"
+command -v python3 >/dev/null 2>&1 || die "Python 3 is required"
 
-model_sub=$(model_snapshot)
-if ! python3 "$REPO_ROOT/scripts/validate_checkpoint.py" "$model_sub" mistral; then
-  die "Offline model snapshot is missing or incomplete: $model_sub. Copy the complete HF cache repository directory, including blobs, and retry"
-fi
-if [[ "$DRAFTS" == "dflash2" ]]; then
-  drafter_sub=$(drafter_snapshot)
-  if ! python3 "$REPO_ROOT/scripts/validate_checkpoint.py" "$drafter_sub" drafter; then
-    die "Offline DFlash2 snapshot is missing or incomplete: $drafter_sub"
-  fi
-fi
-log "Offline model validation complete: $model_sub"
-
-if (( VALIDATE_ONLY )); then
-  log "Validation-only mode: Docker image handling skipped"
-  exit 0
+if (( ! SKIP_PREPARE )); then
+  ./scripts/prepare.sh --download-only
 fi
 
-command -v docker >/dev/null 2>&1 || die "Docker is required to prepare the offline image"
-image_matches() {
+image_ready() {
+  command -v docker >/dev/null 2>&1 || return 1
   local ref sm
   ref=$(docker image inspect -f '{{index .Config.Labels "tf.ref"}}' "$IMAGE" 2>/dev/null || true)
   sm=$(docker image inspect -f '{{index .Config.Labels "tf.sm"}}' "$IMAGE" 2>/dev/null || true)
   [[ "$ref" == "$TF_REF" && "$sm" == "$TF_SM" ]]
 }
 
-if ! image_matches; then
-  if [[ -z "$IMAGE_ARCHIVE" ]]; then
-    die "Image $IMAGE is missing or has the wrong TensorFold revision. Provide --image-archive with a docker save archive"
+if [[ -z "$IMAGE_ARCHIVE" ]] && ! image_ready; then
+  if [[ "$(uname -s 2>/dev/null || echo unknown)" == "Linux" && "$SKIP_PREPARE" == "0" ]]; then
+    ./scripts/prepare.sh --image-only
+  else
+    die "No compatible local Docker image. Build the image on Linux or provide --image-archive"
   fi
-  [[ -f "$IMAGE_ARCHIVE" ]] || die "Image archive does not exist: $IMAGE_ARCHIVE"
-  log "Loading Docker image from local archive: $IMAGE_ARCHIVE"
-  docker load -i "$IMAGE_ARCHIVE"
+fi
+if [[ -n "$IMAGE_ARCHIVE" && ! -f "$IMAGE_ARCHIVE" ]]; then
+  die "Image archive does not exist: $IMAGE_ARCHIVE"
 fi
 
-if ! image_matches; then
-  die "The loaded image does not match $IMAGE with TF_REF=$TF_REF and TF_SM=$TF_SM"
+bundle_args=(
+  create
+  --hf-cache "$HF_CACHE"
+  --model-id "$MODEL_ID"
+  --model-revision "$MODEL_REVISION"
+  --drafter-id "$DRAFTER_ID"
+  --drafter-revision "$DRAFTER_REVISION"
+  --drafts "$DRAFTS"
+  --image "$IMAGE"
+  --tf-ref "$TF_REF"
+  --tf-sm "$TF_SM"
+  --output "$OUTPUT"
+)
+if [[ -n "$IMAGE_ARCHIVE" ]]; then
+  bundle_args+=(--image-archive "$IMAGE_ARCHIVE")
 fi
-log "Offline image is ready: $IMAGE"
-log "Start offline with: HF_HUB_OFFLINE=1 PREPARE=0 ./start.sh"
+python3 "$REPO_ROOT/scripts/offline_bundle.py" "${bundle_args[@]}"

@@ -178,48 +178,51 @@ hf auth login
 
 ## Offline preparation
 
-An offline device cannot use `scripts/prepare.sh`, because that script builds the engine and
-downloads missing artifacts. Prepare the model cache and Docker image on a machine with internet
-access, transfer them, and then use `scripts/prepare-offline.sh` on the offline device.
+Offline use requires two steps: create one compressed bundle on an online machine, then use that
+bundle on the offline device. The online script includes only the required HF `blobs`, `snapshots`,
+and `refs`, plus `image.tar` and `bundle.json`. It uses gzip compression level 9 and excludes
+unnecessary cache metadata to keep the archive as small as practical.
 
-### On a machine with internet access
-
-```bash
-scripts/prepare.sh
-source scripts/config.sh
-docker save -o /path/mistral-5-nano-image.tar "$IMAGE"
-```
-
-Copy the **complete** Hugging Face repository directory, including `blobs`, `snapshots`, and `refs`,
-not just the snapshot folder. For the default model and cache location:
+### On an online machine (macOS, Linux, or Windows)
 
 ```bash
-mkdir -p /offline/hf-cache/hub
-cp -a "$HOME/.cache/huggingface/hub/models--mistralai--NemoChonk-Nano-95B-A7B-Preview" \
-  /offline/hf-cache/hub/
-cp /path/mistral-5-nano-image.tar /offline/
+scripts/prepare-offline.sh --output /path/mistral-5-nano-offline.tar.gz
 ```
 
-If `DRAFTS=dflash2`, also copy the complete `models--TensorFold--NemoChonk-Nano-95B-A7B-DFlash2`
-directory. Adjust paths when using a custom `HF_CACHE` or `IMAGE`.
+The default command downloads or repairs missing model weights and, on Linux, builds a missing
+compatible Docker image. To use an existing image archive instead:
+
+```bash
+scripts/prepare-offline.sh \
+  --image-archive /path/existing-image.tar \
+  --output /path/mistral-5-nano-offline.tar.gz
+```
+
+Use `--skip-prepare` when the model cache is already complete and you do not want downloads or
+builds. Use `--model-cache PATH` for a non-default HF cache.
+
+**Platform note:** the CUDA image must be built on Linux or supplied as an existing image archive.
+macOS and Windows can package a compatible local image or `--image-archive`, but cannot be relied on
+to build the NVIDIA CUDA image themselves. The shell wrapper works in Bash on macOS/Linux and in
+Git Bash or WSL on Windows. For native Windows, use Python 3 and invoke
+`scripts/offline_bundle.py create` with the same options; Docker Desktop is needed for `docker save`,
+or provide `--image-archive`.
 
 ### On the offline device
 
 ```bash
-scripts/prepare-offline.sh \
-  --model-cache /offline/hf-cache \
-  --image-archive /offline/mistral-5-nano-image.tar
+scripts/use-offline.sh --bundle /path/mistral-5-nano-offline.tar.gz
 
-# Start without allowing any network preparation.
-HF_HUB_OFFLINE=1 PREPARE=0 ./start.sh
+# Or only unpack, validate, and load the image:
+scripts/use-offline.sh --bundle /path/mistral-5-nano-offline.tar.gz --prepare-only
 ```
 
-Omit `--model-cache` when the complete cache is already in the default `HF_CACHE` location.
-The offline script validates every indexed model shard, checks the optional drafter, loads the
-image archive only when the local image is missing or has the wrong TensorFold revision, and
-verifies the image labels. It never downloads weights, builds the engine, or contacts a registry.
-Use `--validate-only` to check the model bundle without Docker. The offline device still needs
-Docker with the NVIDIA runtime and enough disk space for the image and weights.
+The offline script safely extracts the bundle, validates every indexed shard, loads `image.tar` only
+when needed, verifies the image labels, and starts with `HF_HUB_OFFLINE=1 PREPARE=0`. It never
+downloads weights, builds the engine, or contacts a registry. Extraction defaults to
+`~/.local/share/mistral-5-nano-offline`; reuse that directory for the same bundle or select a new
+`--work-dir` for a different bundle. The offline device needs Docker with the NVIDIA runtime and
+enough disk space for the extracted weights and image.
 
 ## Performance
 
