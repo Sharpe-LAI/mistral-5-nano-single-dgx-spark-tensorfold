@@ -95,6 +95,7 @@ hf_supports_force() {
 download_repo() {
   local repo_id=$1 rev=$2 label=$3 force=${4:-0}
   local force_note=""
+  warn_if_no_hf_token
   if (( force )); then
     force_note=" (force)"
   fi

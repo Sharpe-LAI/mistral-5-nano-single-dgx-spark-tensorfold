@@ -88,6 +88,7 @@ another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 | `AUTO_GENERATE_API_KEY` | `1` | `1` generates a missing key for a non-loopback bind; `0` requires you to configure one. |
 | `TENSORFOLD_MEMORY_RESERVE_GIB` | `8` | Memory reserve passed to TensorFold. |
 | `HF_HUB_OFFLINE` | `0` | `0` allows interrupted downloads to resume or be repaired; `1` forces offline mode and prevents repair. |
+| `HF_TOKEN` / token file | unset | Optional Hugging Face token. If absent, a warning is shown before downloads because unauthenticated downloads can be slower or rate-limited. |
 | `TF_NEMOCHONK_GRAPHS` | `1` | Enable TensorFold CUDA graph capture. |
 | `TF_NEMOCHONK_SHORTLIST` | `1` | Enable the draft shortlist. |
 | `TF_NEMOCHONK_MTP` | `1` | Enable the checkpoint's built-in MTP path. |
@@ -165,6 +166,15 @@ The Dockerfile uses `nvcr.io/nvidia/pytorch:26.07-py3` as its base and builds
 `dcb30798b53d3b49da5f5bf829f9460ad80c9dcc` with Zig 0.17.0 and `nvcc` for SM12.1.
 The grammar library and notices come from the SHA-256-verified official TensorFold
 v1.4.7 linux-aarch64 release archive. The image does not contain model weights.
+
+If no Hugging Face token is configured, `prepare.sh` prints a warning before a download.
+For potentially faster or less rate-limited downloads, use:
+
+```bash
+export HF_TOKEN=hf_your_token
+# or authenticate interactively:
+hf auth login
+```
 
 ## Performance
 

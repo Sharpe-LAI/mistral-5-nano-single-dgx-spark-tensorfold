@@ -130,3 +130,36 @@ drafter_snapshot() { snapshot_dir "$DRAFTER_ID" "$DRAFTER_REVISION"; }
 log()  { printf '[%s] %s\n' "$(basename "$0")" "$*"; }
 warn() { printf '[%s] WARNING: %s\n' "$(basename "$0")" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$(basename "$0")" "$*" >&2; exit 1; }
+
+hf_token_available() {
+  if [[ -n "${HF_TOKEN:-}" || -n "${HUGGING_FACE_HUB_TOKEN:-}" || -n "${HUGGINGFACE_HUB_TOKEN:-}" ]]; then
+    return 0
+  fi
+  local candidates=()
+  if [[ -n "${HF_TOKEN_PATH:-}" ]]; then
+    candidates+=("$HF_TOKEN_PATH")
+  fi
+  if [[ -n "${HF_HOME:-}" ]]; then
+    candidates+=("$HF_HOME/token")
+  fi
+  candidates+=("${HF_CACHE:-$HOME/.cache/huggingface}/token" "$HOME/.cache/huggingface/token")
+  local path
+  for path in "${candidates[@]}"; do
+    if [[ -n "$path" && -s "$path" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+warn_if_no_hf_token() {
+  if [[ "${HF_KEY_WARNING_SHOWN:-0}" == "1" ]]; then
+    return 0
+  fi
+  if hf_token_available; then
+    return 0
+  fi
+  HF_KEY_WARNING_SHOWN=1
+  warn "No Hugging Face token detected; unauthenticated downloads can be slower or rate-limited. Set HF_TOKEN or run 'hf auth login' for faster downloads."
+  return 0
+}

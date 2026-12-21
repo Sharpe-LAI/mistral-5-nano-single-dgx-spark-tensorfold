@@ -92,6 +92,33 @@ class RepositoryTests(unittest.TestCase):
                 "mistralai/NemoChonk-Nano-95B-A7B-Preview|mtp|0.0.0.0|18300|1048576|1|16|0",
             )
 
+    def test_hf_token_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            for name in (
+                "HF_TOKEN",
+                "HUGGING_FACE_HUB_TOKEN",
+                "HUGGINGFACE_HUB_TOKEN",
+                "HF_TOKEN_PATH",
+                "HF_HOME",
+                "HF_KEY_WARNING_SHOWN",
+                "MODEL_CONFIG",
+            ):
+                env.pop(name, None)
+            env["HOME"] = tmp
+            env["HF_CACHE"] = str(Path(tmp) / "hf")
+            command = ["bash", "-c", "source ./scripts/config.sh; warn_if_no_hf_token"]
+            missing = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(missing.returncode, 0, missing.stderr)
+            self.assertIn("No Hugging Face token detected", missing.stderr)
+
+            token = Path(env["HF_CACHE"]) / "token"
+            token.parent.mkdir(parents=True, exist_ok=True)
+            token.write_text("dummy-token", encoding="utf-8")
+            present = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
+            self.assertEqual(present.returncode, 0, present.stderr)
+            self.assertNotIn("No Hugging Face token detected", present.stderr)
+
     def test_checkpoint_validator_detects_missing_shards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
