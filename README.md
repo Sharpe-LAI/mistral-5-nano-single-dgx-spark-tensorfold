@@ -20,6 +20,8 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 - [Quick start](#quick-start)
 - [Uninstall](#uninstall)
 - [Configuration](#configuration)
+- [DFlash2 tuning](#dflash2-tuning)
+- [GB10 phase 2](#gb10-phase-2)
 - [Memory fit check](#memory-fit-check)
 - [Start arguments](#start-arguments)
 - [API access](#api-access)
@@ -179,6 +181,62 @@ DF2_TUNE=0 DRAFTS=dflash2 ./start.sh restart
 The experimental image accepts 1–15 nodes and 32768 or 65536 shortlist
 entries. Keep `TF_NEMOCHONK_SHORTLIST=1` for the shortlist comparison.
 Check startup logs for `max_nodes` and `shortlist=true/32768`.
+
+## GB10 phase 2
+
+The [phase 2 patch](patches/gb10-phase2.patch) is an opt-in experiment for
+TensorFold `dcb3079`. The launcher adds `-gb10-p2-v1` to the image tag, so
+the original image stays available. It works with MTP and DFlash2.
+No GB10 performance or model-quality result is claimed here.
+
+| Setting | Default in the phase 2 image via start.sh | What changes |
+|---|---|---|
+| `GB10_PHASE2` | `0` globally | Set to `1` to build and use the patched image. |
+| `TF_NEMOCHONK_SPARSE_W2` | `1` | Skip MXFP4 W2 loads for all-zero groups of 32 BF16 activations on single-row expert tiles, including single-row tails in verification. Multi-row tiles retain the dense path. |
+| `TF_NEMOCHONK_DECODE_OVERLAP` | `1` | Extend TensorFold's existing event-synchronized mixer and routed MoE streams to decode and verification. |
+| `TF_NEMOCHONK_MX8_GDP` | `0` | Pack GDP input and output projections as MXFP8. |
+| `TF_NEMOCHONK_MX8_TRUNK` | `0` | Pack eligible DSA, dense FFN, shared expert and MoE up projections as MXFP8. |
+| `TF_NEMOCHONK_MX8_HEAD` | `0` | Pack both output head halves as MXFP8. The draft shortlist inherits the rounded values. |
+
+**MXFP8 is lossy.** The loader converts weights in GPU memory. The checkpoint
+on disk stays unchanged. Each 32-weight group uses E4M3 values and one
+E8M0 scale. Existing projection kernels unpack these weights for computation,
+including prefill. This tests lower weight traffic and does not add native
+FP8 matrix multiplication. The router and its fused down projection retain
+their original precision. The routed experts retain the model's MXFP4 format.
+Test quality on representative prompts before using MXFP8 in production.
+
+On an idle Spark, choose one comparison. Both commands build the image before
+the first restart and finish on stock DFlash2 if successful. For MTP instead,
+prefix the command with `DRAFTS=mtp`. The script disables phase 1 tuning and
+uses a single stream. Set `RUNS=3` for a shorter test.
+
+```bash
+# Five restarts. Control, sparse W2, overlap, both, stock.
+./scripts/compare-phase2.sh | tee phase2.log
+
+# Nine restarts. Also test each lossy option and all five switches together.
+./scripts/compare-phase2.sh --mx8 | tee phase2-mx8.log
+```
+
+The greedy check compares drafted and serial output **within each profile**.
+It does not compare the quantized model to the original. The script stops on
+a failed check. Compare median server decode tok/s for prose and Python
+separately, along with ms/round and tokens/round. Smaller trees or faster
+rounds can also reduce tokens/round. Sparse tests may slow down if very few
+groups are fully zero. Check the configured switches in the startup log.
+
+```bash
+# One experimental configuration with original precision
+GB10_PHASE2=1 DRAFTS=dflash2 ./start.sh restart
+docker logs nemochonk-nano-tf 2>&1 | grep -E 'GB10 (MXFP8|MoE)'
+
+# Return to the unmodified DFlash2 server after a test or interruption
+GB10_PHASE2=0 DF2_TUNE=0 DRAFTS=dflash2 ./start.sh restart
+```
+
+If you saved enabled phase 2 switches in your configuration, remove them
+before reverting. A phase 2 switch set to 1 requires the patched image.
 
 ## Memory fit check
 

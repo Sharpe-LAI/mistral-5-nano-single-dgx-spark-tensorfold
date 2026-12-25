@@ -2,25 +2,14 @@
 # Restarts the service. Run only on a dedicated, idle Spark.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export DRAFTS=dflash2 FOREGROUND=0 TF_NEMOCHONK_SHORTLIST=1
+source scripts/measure-profile.sh
+export GB10_PHASE2=0 DRAFTS=dflash2 FOREGROUND=0 TF_NEMOCHONK_SHORTLIST=1
+
+for flag in TF_NEMOCHONK_{SPARSE_W2,DECODE_OVERLAP,MX8_GDP,MX8_TRUNK,MX8_HEAD}; do export "$flag=0"; done
 
 profile() (
   export DF2_TUNE="$1" TF_NEMOCHONK_DF2_MAX_NODES="$2" TF_NEMOCHONK_DF2_SHORTLIST_VOCAB="$3"
-  echo "## $4"
-  ./start.sh restart
-  source scripts/config.sh
-  if [[ "$DRY_RUN" == 1 ]]; then return; fi
-  if [[ -z "${TENSORFOLD_API_KEY:-}" && -s "$API_KEY_FILE" ]]; then
-    TENSORFOLD_API_KEY=$(<"$API_KEY_FILE")
-  fi
-  export TENSORFOLD_API_KEY
-  local host="$HOST"
-  if [[ "$host" == 0.0.0.0 || "$host" == :: ]]; then host=127.0.0.1; fi
-  if [[ "$host" == *:* ]]; then host="[$host]"; fi
-  local url="http://$host:$PORT"
-  python3 tools/check.py --url "$url" --model "$SERVED_NAME" --drafted
-  python3 tools/rounds.py --url "$url" --model "$SERVED_NAME" --label "$4" \
-    --no-thinking --runs "${RUNS:-5}" --max-tokens 256 --mtp on
+  measure_profile "$4"
 )
 
 # Build before interrupting the existing service.

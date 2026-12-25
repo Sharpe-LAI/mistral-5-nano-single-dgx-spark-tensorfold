@@ -44,6 +44,14 @@ for arg in "${USER_ARGS[@]}"; do
 done
 
 [[ "$DRAFTS" =~ ^(mtp|0|dflash2)$ ]] || die "DRAFTS must be mtp, 0, or dflash2 (got $DRAFTS)"
+[[ "$GB10_PHASE2" =~ ^[01]$ ]] || die "GB10_PHASE2 must be 0 or 1"
+for flag in TF_NEMOCHONK_{SPARSE_W2,DECODE_OVERLAP,MX8_GDP,MX8_TRUNK,MX8_HEAD}; do
+  [[ "${!flag:-0}" =~ ^[01]$ ]] || die "$flag must be 0 or 1"
+  [[ "$GB10_PHASE2" == 1 || "${!flag:-0}" == 0 ]] || die "$flag requires GB10_PHASE2=1"
+done
+if [[ "$GB10_PHASE2" == 1 && "${TF_NEMOCHONK_MX8_GDP}${TF_NEMOCHONK_MX8_TRUNK}${TF_NEMOCHONK_MX8_HEAD}" != 000 ]]; then
+  warn "Experimental lossy MXFP8 weights enabled. Validate quality against stock TensorFold."
+fi
 [[ "$DF2_TUNE" =~ ^[01]$ ]] || die "DF2_TUNE must be 0 or 1"
 if [[ "$DF2_TUNE" == 1 ]]; then
   [[ "$DRAFTS" == dflash2 ]] || die "DF2_TUNE=1 requires DRAFTS=dflash2"
@@ -168,6 +176,10 @@ if [[ "$PREPARE" != "0" ]]; then
 fi
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Image $IMAGE is missing; run scripts/prepare.sh"
+if [[ "$GB10_PHASE2" == 1 ]]; then
+  [[ "$(docker image inspect -f '{{index .Config.Labels "tf.gb10_phase2"}}' "$IMAGE")" == 1 ]] ||
+    die "Missing GB10 phase 2 patch in $IMAGE. Run GB10_PHASE2=1 scripts/prepare.sh --image-only --rebuild"
+fi
 if [[ "$DF2_TUNE" == 1 ]]; then
   [[ "$(docker image inspect -f '{{index .Config.Labels "tf.df2_tune"}}' "$IMAGE")" == 1 ]] ||
     die "Missing DF2 patch in $IMAGE. Run DF2_TUNE=1 scripts/prepare.sh --image-only --rebuild"

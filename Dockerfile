@@ -32,6 +32,10 @@ RUN set -eux; \
     git fetch --depth 1 origin "${TF_REF}"; \
     git checkout -q --detach FETCH_HEAD
 
+ARG GB10_PHASE2=0
+COPY patches/gb10-phase2.patch /tmp/gb10-phase2.patch
+RUN if [ "$GB10_PHASE2" = 1 ]; then git -C /tensorfold apply /tmp/gb10-phase2.patch; fi
+
 ARG DF2_TUNE=0
 COPY patches/df2.patch /tmp/df2.patch
 RUN if [ "$DF2_TUNE" = 1 ]; then git -C /tensorfold apply /tmp/df2.patch; fi
@@ -63,6 +67,8 @@ FROM ${BASE_IMAGE}
 ARG TF_REF
 ARG TF_SM
 ARG DF2_TUNE=0
+ARG GB10_PHASE2=0
+LABEL tf.gb10_phase2="${GB10_PHASE2}"
 LABEL tf.df2_tune="${DF2_TUNE}"
 COPY --from=builder /opt/tensorfold /opt/tensorfold
 RUN ln -sf /opt/tensorfold/native/bin/tensorfold-nemochonk /usr/local/bin/tensorfold-nemochonk && \
