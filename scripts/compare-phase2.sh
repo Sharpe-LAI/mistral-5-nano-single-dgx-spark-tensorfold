@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/measure-profile.sh
+export GB10_PHASE3=0 TF_NEMOCHONK_TC_GDP=0 TF_NEMOCHONK_TC_MOE=0
 export DF2_TUNE=0 FOREGROUND=0 DRAFTS="${DRAFTS:-dflash2}" PARALLEL=1
 case "$DRAFTS" in mtp|dflash2) ;; *) echo "Use DRAFTS=mtp or dflash2" >&2; exit 2 ;; esac
 case "${1:-}" in ""|--mx8) ;; *) echo "Usage: $0 [--mx8]" >&2; exit 2 ;; esac

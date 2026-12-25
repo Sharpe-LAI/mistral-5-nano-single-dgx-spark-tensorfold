@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/measure-profile.sh
+export GB10_PHASE3=0 TF_NEMOCHONK_TC_GDP=0 TF_NEMOCHONK_TC_MOE=0
 export GB10_PHASE2=0 DRAFTS=dflash2 FOREGROUND=0 TF_NEMOCHONK_SHORTLIST=1
 
 for flag in TF_NEMOCHONK_{SPARSE_W2,DECODE_OVERLAP,MX8_GDP,MX8_TRUNK,MX8_HEAD}; do export "$flag=0"; done

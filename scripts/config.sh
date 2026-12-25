@@ -57,10 +57,23 @@ BASE_IMAGE="${BASE_IMAGE:-nvcr.io/nvidia/pytorch:26.07-py3}"
 IMAGE="${IMAGE:-tensorfold-nemochonk:main-${TF_REF:0:7}-sm${TF_SM}}"
 export DF2_TUNE="${DF2_TUNE:-0}"
 export GB10_PHASE2="${GB10_PHASE2:-0}"
+export GB10_PHASE3="${GB10_PHASE3:-0}"
+if [[ "$GB10_PHASE3" == 1 ]]; then
+  export GB10_PHASE2=1
+  export TF_NEMOCHONK_TC_GDP="${TF_NEMOCHONK_TC_GDP:-1}"
+  export TF_NEMOCHONK_TC_MOE="${TF_NEMOCHONK_TC_MOE:-1}"
+  export TF_NEMOCHONK_MX8_GDP="${TF_NEMOCHONK_MX8_GDP:-$TF_NEMOCHONK_TC_GDP}"
+  export TF_NEMOCHONK_SPARSE_W2="${TF_NEMOCHONK_SPARSE_W2:-0}"
+  export TF_NEMOCHONK_DECODE_OVERLAP="${TF_NEMOCHONK_DECODE_OVERLAP:-0}"
+fi
 # start.sh calls prepare.sh, which sources this file again with exported IMAGE.
 _image_suffix=""
 if [[ "$DF2_TUNE" == 1 ]]; then _image_suffix="-df2-v1"; fi
-if [[ "$GB10_PHASE2" == 1 ]]; then _image_suffix+="-gb10-p2-v1"; fi
+if [[ "$GB10_PHASE3" == 1 ]]; then
+  _image_suffix+="-gb10-p3-v1"
+elif [[ "$GB10_PHASE2" == 1 ]]; then
+  _image_suffix+="-gb10-p2-v1"
+fi
 if [[ "$IMAGE" != *"$_image_suffix" ]]; then IMAGE+="$_image_suffix"; fi
 unset _image_suffix
 if [[ "$GB10_PHASE2" == 1 ]]; then

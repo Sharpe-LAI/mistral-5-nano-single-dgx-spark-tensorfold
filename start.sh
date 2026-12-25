@@ -4,14 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-# When no model-config.env exists yet, offer an interactive memory fit check to
-# choose a configuration that fits this machine. Skipped for dry runs and when
-# stdin is not a terminal, so scripted and non-interactive starts are unaffected.
-if [[ ! -f model-config.env && "${DRY_RUN:-0}" != "1" && -t 0 ]] && command -v python3 >/dev/null 2>&1; then
-  printf '[start.sh] model-config.env not found; running a memory fit check\n'
-  python3 scripts/check_memory.py || true
-fi
-
 source ./scripts/config.sh
 
 usage() {
@@ -44,6 +36,18 @@ for arg in "${USER_ARGS[@]}"; do
 done
 
 [[ "$DRAFTS" =~ ^(mtp|0|dflash2)$ ]] || die "DRAFTS must be mtp, 0, or dflash2 (got $DRAFTS)"
+[[ "$GB10_PHASE3" =~ ^[01]$ ]] || die "GB10_PHASE3 must be 0 or 1"
+for flag in TF_NEMOCHONK_{TC_GDP,TC_MOE}; do
+  [[ "${!flag:-0}" =~ ^[01]$ ]] || die "$flag must be 0 or 1"
+  [[ "$GB10_PHASE3" == 1 || "${!flag:-0}" == 0 ]] || die "$flag requires GB10_PHASE3=1"
+done
+if [[ "$GB10_PHASE3" == 1 ]]; then
+  [[ "$TF_SM" == 121 ]] || die "Phase 3 requires GB10 SM121"
+  [[ "$TF_NEMOCHONK_TC_GDP" == 0 || "$TF_NEMOCHONK_MX8_GDP" == 1 ]] || die "TC_GDP requires MX8_GDP=1"
+  if [[ "$TF_NEMOCHONK_TC_GDP$TF_NEMOCHONK_TC_MOE" != 00 ]]; then
+    warn "Phase 3 quantizes decode activations to MXFP8. Validate model quality."
+  fi
+fi
 [[ "$GB10_PHASE2" =~ ^[01]$ ]] || die "GB10_PHASE2 must be 0 or 1"
 for flag in TF_NEMOCHONK_{SPARSE_W2,DECODE_OVERLAP,MX8_GDP,MX8_TRUNK,MX8_HEAD}; do
   [[ "${!flag:-0}" =~ ^[01]$ ]] || die "$flag must be 0 or 1"
@@ -176,6 +180,10 @@ if [[ "$PREPARE" != "0" ]]; then
 fi
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Image $IMAGE is missing; run scripts/prepare.sh"
+if [[ "$GB10_PHASE3" == 1 ]]; then
+  [[ "$(docker image inspect -f '{{index .Config.Labels "tf.gb10_phase3"}}' "$IMAGE")" == 1 ]] ||
+    die "Missing phase 3 kernels in $IMAGE"
+fi
 if [[ "$GB10_PHASE2" == 1 ]]; then
   [[ "$(docker image inspect -f '{{index .Config.Labels "tf.gb10_phase2"}}' "$IMAGE")" == 1 ]] ||
     die "Missing GB10 phase 2 patch in $IMAGE. Run GB10_PHASE2=1 scripts/prepare.sh --image-only --rebuild"

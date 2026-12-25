@@ -36,6 +36,17 @@ ARG GB10_PHASE2=0
 COPY patches/gb10-phase2.patch /tmp/gb10-phase2.patch
 RUN if [ "$GB10_PHASE2" = 1 ]; then git -C /tensorfold apply /tmp/gb10-phase2.patch; fi
 
+ARG GB10_PHASE3=0
+COPY patches/gb10-phase3.patch patches/nc_phase3.cuh patches/check_phase3.cu /tmp/
+RUN if [ "$GB10_PHASE3" = 1 ]; then \
+    set -eu; test "$GB10_PHASE2" = 1; test "$TF_SM" = 121; \
+    cd /tensorfold; git apply /tmp/gb10-phase3.patch; \
+    cp /tmp/nc_phase3.cuh zig/kernels/cuda/nemochonk/; \
+    mkdir -p /opt/tensorfold/native/bin; \
+    /usr/local/cuda/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_121a,code=sm_121a \
+      -Izig/kernels/cuda -Izig/kernels/cuda/nemochonk /tmp/check_phase3.cu \
+      -o /opt/tensorfold/native/bin/check-phase3; fi
+
 ARG DF2_TUNE=0
 COPY patches/df2.patch /tmp/df2.patch
 RUN if [ "$DF2_TUNE" = 1 ]; then git -C /tensorfold apply /tmp/df2.patch; fi
@@ -68,6 +79,8 @@ ARG TF_REF
 ARG TF_SM
 ARG DF2_TUNE=0
 ARG GB10_PHASE2=0
+ARG GB10_PHASE3=0
+LABEL tf.gb10_phase3="${GB10_PHASE3}"
 LABEL tf.gb10_phase2="${GB10_PHASE2}"
 LABEL tf.df2_tune="${DF2_TUNE}"
 COPY --from=builder /opt/tensorfold /opt/tensorfold

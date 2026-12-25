@@ -1,0 +1,155 @@
+--- a/zig/build/nemochonk_cuda.zig
++++ b/zig/build/nemochonk_cuda.zig
+@@ -28,4 +28,5 @@
+ const headers = [_][]const u8{
+     "nc_common.cuh",
++    "nc_phase3.cuh",
+     "nc_gdp_common.cuh",
+     "nc_experts_common.cuh",
+@@ -35,4 +36,5 @@
+ const common_headers = [_][]const u8{
+     "qmm_frag.cuh",
++    "block_scale_mma.cuh",
+     "fp_pairs.cuh",
+     "cp_async.cuh",
+@@ -60,5 +62,6 @@
+     run.addDirectoryArg2(b.path("zig/kernels/cuda"), .{ .prefix = "-I" });
+     run.addDirectoryArg2(b.path("zig/kernels/cuda/nemochonk"), .{ .prefix = "-I" });
+-    run.addArg(b.fmt("-gencode=arch=compute_{s},code=sm_{s}", .{ sm, sm }));
++    const arch = if (std.mem.eql(u8, unit.key, "experts_dec")) "121a" else sm;
++    run.addArg(b.fmt("-gencode=arch=compute_{s},code=sm_{s}", .{ arch, arch }));
+     run.addArg("-o");
+     const out = run.addOutputFileArg(b.fmt("nc_{s}.fatbin", .{unit.key}));
+--- a/zig/kernels/cuda/nemochonk/nc_experts_dec.cu
++++ b/zig/kernels/cuda/nemochonk/nc_experts_dec.cu
+@@ -525,2 +525,4 @@
+   nc_xp_w2_rp4_impl<4u>(act, table, slots, nslots, pairs, xout, a);
+ }
++
++#include "nc_phase3.cuh"
+--- a/zig/src/families/nemochonk/cuda/kernels.zig
++++ b/zig/src/families/nemochonk/cuda/kernels.zig
+@@ -112,4 +112,8 @@
+     dsa_mqa_merge: Function,
+
++    tc_gdp: bool,
++    tc_moe: bool,
++    p3_pack: Function,
++    p3_mma: Function,
+     xp_w1_r1: Function,
+     xp_w2_r1: Function,
+@@ -185,7 +189,16 @@
+         const m_sk = mods[14];
+         const m_df2 = mods[15];
++        const env = @import("sys").environment;
++        const tc_gdp = try env.read(bool, "TF_NEMOCHONK_TC_GDP", false);
++        const tc_moe = try env.read(bool, "TF_NEMOCHONK_TC_MOE", false);
++        if (tc_gdp and !(try env.read(bool, "TF_NEMOCHONK_MX8_GDP", false))) return error.InvalidEnvironment;
++        std.log.info("GB10 phase 3 SM121a: tc_gdp={}, tc_moe={}", .{ tc_gdp, tc_moe });
+         return .{
+             .gpa = gpa,
+             .mods = mods,
++            .tc_gdp = tc_gdp,
++            .tc_moe = tc_moe,
++            .p3_pack = try m_xp_dec.function("nc_p3_pack"),
++            .p3_mma = try m_xp_dec.function("nc_p3_mma"),
+             .cublas = cb_ptr,
+             .df2 = try df2_k.Funcs.load(m_df2, m_route),
+@@ -359,4 +372,38 @@
+         return dense_ops.lbf11GatherLutBf16(k, s, lo, hi, row_lut, dst_bf16, n_rows, half_v);
+     }
++    // At most 16 rows per verification. Pack and consume on the same stream
++    // using separate scratch for the mixer and the routed expert branch.
++    pub fn phase3(k: *const Kernels, s: Stream, x: Ref, tmp: Ref, y: Ref, p: XpArgs, mode: u32, w: u64, scales: u64, table: u64, slots: u64, nslots: u64, pairs: u64, grid_y: u32) !void {
++        const rows = if (mode == 2) p.rows * p.topk else p.rows;
++        var pack = Args{};
++        pack.add(x.ptr);
++        pack.add(tmp.ptr);
++        pack.add(rows);
++        pack.add(p.K);
++        try launch(k.p3_pack, .{ .grid = .{ .x = (rows * (p.K / 8) + 127) / 128 }, .block = .{ .x = 128 } }, s, &pack);
++        var mma = Args{};
++        mma.add(tmp.ptr);
++        mma.add(w);
++        mma.add(scales);
++        mma.add(table);
++        mma.add(slots);
++        mma.add(nslots);
++        mma.add(pairs);
++        mma.add(y.ptr);
++        mma.add(p);
++        mma.add(mode);
++        try launch(k.p3_mma, .{ .grid = .{ .x = p.N / 8, .y = grid_y }, .block = .{ .x = 128 } }, s, &mma);
++    }
++
++    pub fn gdpMat(k: *const Kernels, s: Stream, x: Ref, w: DenseWeight, y: Ref, tmp: Ref, da: DenseArgs) !void {
++        if (k.tc_gdp and da.rows <= 16 and da.N % 8 == 0 and da.K % 32 == 0 and
++            da.x_stride == da.K and da.y_stride == da.N and w == .lbf11 and w.lbf11.e_base == 256)
++        {
++            const p = XpArgs{ .rows = da.rows, .K = da.K, .N = da.N, .topk = 1, .clamp_scale = 0 };
++            return k.phase3(s, x, tmp, y, p, 0, w.lbf11.sm.ptr, w.lbf11.bp.ptr, 0, 0, 0, 0, 1);
++        }
++        return k.denseMat(s, x, w, y, tmp, false, da);
++    }
++
+     pub fn denseMat(k: *const Kernels, s: Stream, x: Ref, w: DenseWeight, y: Ref, tmp_bf16: ?Ref, out_f32: bool, da: DenseArgs) !void {
+         return dense_ops.denseMat(k, s, x, w, y, tmp_bf16, out_f32, da);
+--- a/zig/src/families/nemochonk/cuda/layer.zig
++++ b/zig/src/families/nemochonk/cuda/layer.zig
+@@ -28,5 +28,5 @@
+     const stride = c.gdpQkvgDbDim();
+
+-    try k.denseMat(s, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), sc.ref("lbf11_tmp_a"), false, .{
++    try k.gdpMat(s, sc.ref("x_mixer"), g.qkvg_fused, sc.ref("qkvg"), sc.ref("lbf11_tmp_a"), .{
+         .K = H,
+         .N = stride,
+@@ -66,5 +66,5 @@
+     }
+
+-    try k.denseMat(s, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), false, .{
++    try k.gdpMat(s, sc.ref("gdp_y"), g.wo, sc.ref("m_out"), sc.ref("lbf11_tmp_a"), .{
+         .K = c.gdpOutDim(),
+         .N = H,
+@@ -220,5 +220,7 @@
+     });
+
+-    if (rows == 1) {
++    const native = k.tc_moe and rows <= 16 and I % 32 == 0 and L % 32 == 0 and
++        @as(usize, rows) * c.topk * @max(I, L) * 33 / 32 <= sc.lbf11_tmp_b.len;
++    if (rows == 1 and !native) {
+         const up_args = kernels.XpArgs{ .K = L, .N = I, .topk = c.topk, .rows = 1, .clamp_scale = c.clamp_scale };
+         const dn_args = kernels.XpArgs{ .sparse_w2 = @intFromBool(sc.sparse_w2), .K = I, .N = L, .topk = c.topk, .rows = 1, .clamp_scale = 0.0 };
+@@ -240,6 +242,15 @@
+             });
+             const max_slots = @min(c.experts, pairs);
+-            try k.xpW1Rp4(s, sc.ref("lat_in"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args, false);
+-            try k.xpW2Rp4(s, sc.ref("xp_act"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args, false);
++            if (native) {
++                const tmp = sc.ref("lbf11_tmp_b");
++                const slots = sc.ref("slots").ptr;
++                const nslots = sc.ref("nslots").ptr;
++                const order = sc.ref("pairs").ptr;
++                try k.phase3(s, sc.ref("lat_in"), tmp, sc.ref("xp_act"), up_args, 1, 0, 0, tbl.ptr, slots, nslots, order, max_slots);
++                try k.phase3(s, sc.ref("xp_act"), tmp, sc.ref("xp_out"), dn_args, 2, 0, 0, tbl.ptr, slots, nslots, order, max_slots);
++            } else {
++                try k.xpW1Rp4(s, sc.ref("lat_in"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_act"), max_slots, up_args, false);
++                try k.xpW2Rp4(s, sc.ref("xp_act"), tbl, sc.ref("slots"), sc.ref("nslots"), sc.ref("pairs"), sc.ref("xp_out"), max_slots, dn_args, false);
++            }
+         } else {
+             const stride_bytes = @as(usize, sc.tiles_stride) * 16;
+--- a/zig/src/platform/environment_nemochonk.zig
++++ b/zig/src/platform/environment_nemochonk.zig
+@@ -12,4 +12,6 @@
+     .{ .name = "TF_NEMOCHONK_SPARSE_W2", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
+     .{ .name = "TF_NEMOCHONK_DECODE_OVERLAP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
++    .{ .name = "TF_NEMOCHONK_TC_GDP", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
++    .{ .name = "TF_NEMOCHONK_TC_MOE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
+     .{ .name = "TF_NEMOCHONK_DFLASH2_LBF11_NAX", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1; uses bit-exact Metal 4 LBF11 NAX for 6..16-row DFlash2 projections)" },
+ };
+@@ -33,4 +35,6 @@
+     .{ .name = "TF_NEMOCHONK_SPARSE_W2", .raw = "1", .n = 1 },
+     .{ .name = "TF_NEMOCHONK_DECODE_OVERLAP", .raw = "1", .n = 1 },
++    .{ .name = "TF_NEMOCHONK_TC_GDP", .raw = "1", .n = 1 },
++    .{ .name = "TF_NEMOCHONK_TC_MOE", .raw = "1", .n = 1 },
+     .{ .name = "TF_NEMOCHONK_DFLASH2_LBF11_NAX", .raw = "1", .n = 1 },
+     };

@@ -22,6 +22,7 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 - [Configuration](#configuration)
 - [DFlash2 tuning](#dflash2-tuning)
 - [GB10 phase 2](#gb10-phase-2)
+- [GB10 phase 3](#gb10-phase-3)
 - [Memory fit check](#memory-fit-check)
 - [Start arguments](#start-arguments)
 - [API access](#api-access)
@@ -238,6 +239,62 @@ GB10_PHASE2=0 DF2_TUNE=0 DRAFTS=dflash2 ./start.sh restart
 If you saved enabled phase 2 switches in your configuration, remove them
 before reverting. A phase 2 switch set to 1 requires the patched image.
 
+## GB10 phase 3
+
+Use an idle DGX Spark for this experiment. Run the following in Bash from
+the repository root. No configuration wizard or manual rebuild is needed.
+
+```bash
+set -o pipefail
+./scripts/compare-phase3.sh | tee phase3.log
+```
+
+The script builds a separate `-gb10-p3-v1` image and runs a GPU check
+before restarting the server. It compares GDP, routed W1 and routed W2
+against CPU results for 1–16 rows. A failed GPU check stops the experiment
+with the current service still running. Once the check passes, expect five
+restarts on a single stream with DFlash2. Set `DRAFTS=mtp` in the command
+environment to use the built-in drafter throughout instead.
+
+| Profile | GDP weights | GDP Tensor Cores | Routed MoE Tensor Cores |
+|---|---|---|---|
+| GDP weights only | MXFP8 | Off | Off |
+| GDP Tensor Cores | MXFP8 | On | Off |
+| MoE Tensor Cores | Original | Off | On |
+| GDP + MoE Tensor Cores | MXFP8 | On | On |
+| Stock image | Original | Off | Off |
+
+The script disables trunk and head quantization, sparse W2, decode overlap
+and shortlist tuning. It logs both stdout and stderr. A failed greedy check
+skips the benchmark for that profile. The script proceeds to the remaining
+profiles, attempts stock last and exits nonzero if any profile failed.
+Verify the final stock health check after a failed run.
+
+**Precision and scope.** The [CUDA kernels](patches/nc_phase3.cuh) use
+SM121a block-scaled matrix multiplication for decode and verification of
+up to 16 rows. They convert activations to MXFP8 with one scale per 32 values.
+GDP uses MXFP8 weights from phase 2. Routed W1 and W2 use the checkpoint's
+MXFP4 expert weights. Larger batches keep the existing prefill path. The
+activation and weight conversions can change output. Greedy parity within
+one profile does not establish accuracy against stock. Evaluate quality
+and compare server decode tok/s on your workloads before enabling it.
+
+To start one experimental profile directly, use the following command.
+Direct startup skips the comparison script's GPU check.
+
+```bash
+GB10_PHASE3=1 DRAFTS=dflash2 ./start.sh restart
+```
+
+This enables both `TF_NEMOCHONK_TC_GDP` and `TF_NEMOCHONK_TC_MOE` and
+includes the phase 2 loader. Set either switch to `0` to disable that path.
+GDP Tensor Cores require `TF_NEMOCHONK_MX8_GDP=1`, set automatically unless
+overridden. Check startup logs with
+`docker logs nemochonk-nano-tf 2>&1 | grep 'GB10 phase 3'`.
+With the default config, run `DRAFTS=dflash2 ./start.sh restart` to revert
+a one-off experiment. Remove persistent experimental settings first if you
+added them to your environment or config file.
+
 ## Memory fit check
 
 `scripts/check_memory.py` sweeps context window against concurrency (x1–x4 by default) and marks
@@ -264,8 +321,9 @@ updating only the settings you accept and preserving comments and every other li
 `--write` to apply the four settings to an existing file without asking, or `--config-path` to
 choose a different file.
 
-`./start.sh` runs this check automatically the first time you start without a `model-config.env`
-(interactive terminals only; skipped for `DRY_RUN=1` and non-interactive starts).
+Startup is non-interactive. `./start.sh` reads the existing configuration or
+uses defaults without creating or changing `model-config.env` or `.env`.
+Run the memory checker separately when you want to review the settings.
 
 ## Start arguments
 
