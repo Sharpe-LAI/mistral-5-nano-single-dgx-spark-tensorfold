@@ -86,6 +86,7 @@ build_image() {
     --build-arg "TF_REF=$TF_REF" \
     --build-arg "ZIG_VERSION=$ZIG_VERSION" \
     --build-arg "ZIG_SHA256=$ZIG_SHA256" \
+    --build-arg "DF2_TUNE=$DF2_TUNE" \
     --build-arg "TF_SM=$TF_SM" \
     --build-arg "TF_RELEASE_URL=$TF_RELEASE_URL" \
     --build-arg "TF_RELEASE_AARCH64_SHA256=$TF_RELEASE_AARCH64_SHA256" \

@@ -32,6 +32,10 @@ RUN set -eux; \
     git fetch --depth 1 origin "${TF_REF}"; \
     git checkout -q --detach FETCH_HEAD
 
+ARG DF2_TUNE=0
+COPY patches/df2.patch /tmp/df2.patch
+RUN if [ "$DF2_TUNE" = 1 ]; then git -C /tensorfold apply /tmp/df2.patch; fi
+
 RUN set -eux; \
     cd /tensorfold; \
     /opt/zig/zig build nemochonk-cuda-serve \
@@ -58,6 +62,8 @@ RUN set -eux; \
 FROM ${BASE_IMAGE}
 ARG TF_REF
 ARG TF_SM
+ARG DF2_TUNE=0
+LABEL tf.df2_tune="${DF2_TUNE}"
 COPY --from=builder /opt/tensorfold /opt/tensorfold
 RUN ln -sf /opt/tensorfold/native/bin/tensorfold-nemochonk /usr/local/bin/tensorfold-nemochonk && \
     /opt/tensorfold/native/bin/tensorfold-nemochonk --version || true

@@ -44,6 +44,12 @@ for arg in "${USER_ARGS[@]}"; do
 done
 
 [[ "$DRAFTS" =~ ^(mtp|0|dflash2)$ ]] || die "DRAFTS must be mtp, 0, or dflash2 (got $DRAFTS)"
+[[ "$DF2_TUNE" =~ ^[01]$ ]] || die "DF2_TUNE must be 0 or 1"
+if [[ "$DF2_TUNE" == 1 ]]; then
+  [[ "$DRAFTS" == dflash2 ]] || die "DF2_TUNE=1 requires DRAFTS=dflash2"
+  [[ "$TF_NEMOCHONK_DF2_MAX_NODES" =~ ^([1-9]|1[0-5])$ ]] || die "DF2_MAX_NODES must be 1..15"
+  [[ "$TF_NEMOCHONK_DF2_SHORTLIST_VOCAB" =~ ^(32768|65536)$ ]] || die "DF2_SHORTLIST_VOCAB must be 32768 or 65536"
+fi
 [[ "$CONTEXT" =~ ^[1-9][0-9]*$ && "$CONTEXT" -le 1048576 ]] || die "CONTEXT must be 1..1048576"
 [[ "$PARALLEL" =~ ^[1-8]$ ]] || die "PARALLEL must be 1..8"
 [[ "$PROMPT_CACHE_GIB" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "PROMPT_CACHE_GIB must be a non-negative number"
@@ -162,6 +168,10 @@ if [[ "$PREPARE" != "0" ]]; then
 fi
 
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Image $IMAGE is missing; run scripts/prepare.sh"
+if [[ "$DF2_TUNE" == 1 ]]; then
+  [[ "$(docker image inspect -f '{{index .Config.Labels "tf.df2_tune"}}' "$IMAGE")" == 1 ]] ||
+    die "Missing DF2 patch in $IMAGE. Run DF2_TUNE=1 scripts/prepare.sh --image-only --rebuild"
+fi
 python3 "$REPO_ROOT/scripts/validate_checkpoint.py" "$model_sub" mistral || \
   die "Model snapshot is incomplete or invalid: $model_sub; run scripts/prepare.sh to repair it"
 if [[ "$DRAFTS" == "dflash2" ]]; then

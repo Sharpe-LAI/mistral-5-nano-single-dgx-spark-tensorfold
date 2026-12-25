@@ -12,7 +12,7 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 > instead uses TensorFold's dedicated `tensorfold-nemochonk` source build at the pinned
 > commit below — a community integration, not an official Mistral or NVIDIA support
 > statement. The default uses the checkpoint's built-in MTP head; the optional external
-> DFlash2 route is experimental and has no GB10 performance patch.
+> DFlash2 route is experimental. See [DFlash2 tuning](#dflash2-tuning) for an optional GB10 experiment.
 
 ## Contents
 
@@ -141,6 +141,44 @@ Select another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 The full window plus one stream is the requested default. If the Spark runs out of memory,
 lower `CONTEXT`, `PROMPT_CACHE_GIB`, or both. `MEM_CHECK=0` does not make an unfitting
 configuration safe — see [Memory fit check](#memory-fit-check).
+
+## DFlash2 tuning
+
+The default image runs unmodified TensorFold. The optional `-df2-v1` image
+applies [a local patch](patches/df2.patch) to the pinned source. It limits the
+DFlash2 candidate tree and optionally halves the drafter vocabulary projection.
+The full target head and model precision stay unchanged. Shorter trees may save
+verification time but can also reduce accepted tokens per round. Performance
+and parity on GB10 still need hardware testing.
+
+On an idle Spark with DFlash2 already installed, run the comparison below.
+It builds the experimental image first, restarts the server four times,
+checks one greedy reply against serial decoding for each profile and ends
+on stock DFlash2 if successful. An interrupted run may leave a test profile
+running. The rollback command below also works after an interruption.
+
+```bash
+./scripts/compare-df2.sh | tee df2-results.log
+```
+
+Each profile uses a warm-up and five runs per workload at concurrency one,
+temperature 1, top_k 20, thinking off and a 256-token limit. The report
+uses per-request differences in TensorFold /metrics after warm-up. It rejects
+overlapping completed requests. Compare median server decode tok/s for each
+workload alongside tokens and milliseconds per round. A lower acceptance
+percentage alone does not establish a regression. The greedy check is a smoke
+test and cannot establish general output equivalence.
+
+To run just one experiment or revert to the unmodified image:
+
+```bash
+DF2_TUNE=1 DRAFTS=dflash2 TF_NEMOCHONK_DF2_MAX_NODES=3 TF_NEMOCHONK_DF2_SHORTLIST_VOCAB=32768 ./start.sh restart
+DF2_TUNE=0 DRAFTS=dflash2 ./start.sh restart
+```
+
+The experimental image accepts 1–15 nodes and 32768 or 65536 shortlist
+entries. Keep `TF_NEMOCHONK_SHORTLIST=1` for the shortlist comparison.
+Check startup logs for `max_nodes` and `shortlist=true/32768`.
 
 ## Memory fit check
 
