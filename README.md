@@ -23,6 +23,7 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 - [DFlash2 tuning](#dflash2-tuning)
 - [GB10 phase 2](#gb10-phase-2)
 - [GB10 phase 3](#gb10-phase-3)
+- [Overnight benchmark](#overnight-benchmark)
 - [Memory fit check](#memory-fit-check)
 - [Start arguments](#start-arguments)
 - [API access](#api-access)
@@ -294,6 +295,74 @@ overridden. Check startup logs with
 With the default config, run `DRAFTS=dflash2 ./start.sh restart` to revert
 a one-off experiment. Remove persistent experimental settings first if you
 added them to your environment or config file.
+
+## Overnight benchmark
+
+Run this on an idle Spark. The sweep restarts the server for each of 32
+profiles. Keep other clients disconnected. It uses your existing configuration
+and API key, overrides the benchmark switches per profile and leaves both
+configuration files untouched. No manual Docker build is required.
+
+```bash
+./scripts/overnight.sh --background
+tail -f overnight-runs/latest/run.log
+```
+
+The background process detaches from the terminal. Ctrl+C in `tail` stops
+only the log viewer. By default the sweep runs once with an eight-hour
+budget including builds and startup. It can finish earlier. On completion,
+timeout or a graceful stop it attempts to restart **stock DFlash2 with
+one stream** if it started testing. In-flight requests and that final restart
+can extend past the budget. Check `run.log` for `Stock DFlash2 online`.
+
+| Profiles | Settings |
+|---|---|
+| 3 references | Stock DFlash2, stock MTP and serial decoding |
+| 10 GDP and MoE profiles | For each drafter, test GDP weights only, GDP Tensor Cores, MoE Tensor Cores, both, and both with stream overlap |
+| 7 DFlash2 trees | 32K and 64K shortlists with 3, 5 and 7 nodes, plus 32K with 15 nodes. Stock covers 64K with 15 nodes. |
+| 6 phase 2 profiles | Overlap alone, with sparse W2 or with GDP MXFP8 weights, for each drafter |
+| 6 combined profiles | Both Tensor Core paths with 32K and 64K shortlists and 3, 5 and 7 nodes |
+
+Each phase 3 image must pass the GPU check before use. A failed check
+skips that image for this run. Each drafted profile also compares one
+greedy answer to serial generation. A mismatch skips its benchmark.
+Experimental MXFP8 profiles can change quality even when that check passes.
+The script never selects a winning configuration for deployment.
+
+Each profile uses prose and Python, thinking off, top_k 20 and temperatures
+1 and 0. Each workload and temperature gets one warm-up and five measured
+requests of 256 output tokens. Server counter differences measure decode.
+The script saves these files under `overnight-runs/latest/`, a link to a
+timestamped run directory.
+
+- `summary.md` ranks full-length results separately for each temperature.
+  The score is the harmonic mean of the prose and Python median rates,
+  giving each workload the same number of tokens. The table shows the
+  change from stock DFlash2 and whether MXFP8 is enabled.
+- `results.csv` contains per-workload medians, TTFT, tokens and milliseconds
+  per round, draft acceptance and ranking eligibility.
+- `plan.json` contains the exact tested switches. `progress.json` stores
+  individual measurements. `run.log` includes build and startup errors.
+
+```bash
+cat overnight-runs/latest/summary.md
+./scripts/overnight.sh --stop
+./scripts/overnight.sh --resume --background
+```
+
+Only one sweep can run per checkout. A stop request takes effect between
+requests or during a subprocess. Wait for the final log entry before
+resuming. Resume reuses the saved sampling settings, skips completed
+profiles and retries unfinished or failed profiles from their first request.
+Use `--hours` for a new time budget. A fresh run keeps earlier reports.
+
+```bash
+# Preview without Docker or writes
+./scripts/overnight.sh --dry-run
+
+# Shorter sweep with the original sampling settings only
+./scripts/overnight.sh --background --temperatures 1 --runs 3 --tokens 256 --hours 4
+```
 
 ## Memory fit check
 
