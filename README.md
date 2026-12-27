@@ -11,13 +11,14 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 > **Compatibility note.** Mistral's model card recommends Mistral's vLLM fork. This recipe
 > instead uses TensorFold's dedicated `tensorfold-nemochonk` source build at the pinned
 > commit below — a community integration, not an official Mistral or NVIDIA support
-> statement. The default uses the checkpoint's built-in MTP head; the optional external
-> DFlash2 route is experimental and has no GB10 performance patch.
+> statement. The default single-stream configuration uses the checkpoint's built-in
+> MTP head with the [GB10 Tree-MTP profile](#gb10-tree-mtp). DFlash2 is experimental.
 
 ## Contents
 
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [GB10 Tree-MTP](#gb10-tree-mtp)
 - [Uninstall](#uninstall)
 - [Configuration](#configuration)
 - [Memory fit check](#memory-fit-check)
@@ -58,6 +59,47 @@ DRY_RUN=1 ./start.sh
   **when an API key is supplied**. The local health check uses `http://127.0.0.1:18300`.
 - The first build is slow because it compiles the SM12.1 CUDA kernels.
 - The checkpoint is approximately **59 GiB** on disk.
+
+## GB10 Tree-MTP
+
+The default `GB10_PROFILE=auto` selects **`bf16-3n-64k-topk`** for one MTP
+stream on the pinned SM121 build. It uses three tree nodes, depth three,
+a 65,536-token draft shortlist, GPU top-k candidate selection and decode
+overlap. The original BF16 and MXFP4 weights stay at their native precision.
+CUDA graphs and the 16 GiB prompt cache stay enabled by default.
+
+The server defaults to thinking on with high effort, temperature 1, top-p 1
+and top-k 20. Requests can override sampling and thinking. GPU top-k requires
+an unmasked single window, temperature 1, top-p 1 and top-k from 1 through 32.
+An existing `TOP_K=0` setting still disables this optimization. Set `TOP_K=20`
+in your config or override it on the command line.
+
+```bash
+# Upgrade an existing server. A compatible benchmark image is reused.
+TOP_K=20 ./start.sh restart
+
+# After a sampled request, check the tree settings and GPU verification.
+docker logs nemochonk-nano-tf 2>&1 | grep -E 'GB10 (phase4|Tree-MTP|GPU top-k|MXFP8|MoE)'
+
+# Return to the unpatched server.
+GB10_PROFILE=stock ./start.sh restart
+```
+
+The launcher builds the patched image automatically if needed. It applies the
+[overlap patch](patches/gb10-phase2.patch) and [tree patch](patches/gb10-phase4.patch)
+in order. Auto mode selects stock for multiple streams, serial or DFlash2
+serving, disabled MTP or shortlist, other TensorFold revisions or architectures,
+and custom image names without the benchmark suffix. A stock offline bundle
+keeps its original image. To use a custom image base with the patches, set
+`GB10_PROFILE=bf16-3n-64k-topk` explicitly.
+
+On one GB10 the profile measured **44.56 tok/s for prose and 43.83 tok/s for
+Python** in the [phase 7 comparison](https://github.com/Sharpe-LAI/mistral-5-nano-single-dgx-spark-tensorfold/tree/9cc2bbbf5b274c2127419ce724a739120a3e2e54).
+Stock MTP measured 37.21 and 35.06 tok/s. These are server decode rates,
+taking the lower of two start medians with five 256-token runs per workload.
+The median reasoning token count reached 256 in both workloads. These figures
+measure generation speed and do not establish answer quality or time to a
+complete answer. Even the serial control varied with identical seeds.
 
 ## Uninstall
 
@@ -101,6 +143,7 @@ Select another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 | `MODEL_ID` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Official Mistral 5 Nano checkpoint. |
 | `MODEL_REVISION` | `734979ee6f2e51b194a223139ce58b00f7a6dde2` | Pinned snapshot; empty follows cached `main`. |
 | `DRAFTS` | `mtp` | `mtp` built-in MTP · `0` none · `dflash2` experimental external drafter. |
+| `GB10_PROFILE` | `auto` | Select `bf16-3n-64k-topk` when compatible, or set `stock` to opt out. |
 | `DRAFTER_ID` | `TensorFold/NemoChonk-Nano-95B-A7B-DFlash2` | Only used with `DRAFTS=dflash2`. |
 | `DRAFTER_REVISION` | `58774b4a72a121a0ed1dfdb33de1504649b11a3f` | Pinned DFlash2 snapshot. |
 | `HOST` | `0.0.0.0` | Non-loopback bind requires an API key; use `127.0.0.1` for local-only. |
@@ -112,7 +155,7 @@ Select another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 | `MAX_TOKENS` | `32768` | Default completion limit; requests may override. |
 | `TEMPERATURE` | `1.0` | Default sampling temperature; `0` is greedy. |
 | `TOP_P` | `1.0` | Default nucleus sampling. |
-| `TOP_K` | `0` | Default top-k; `0` disables it. |
+| `TOP_K` | `20` with Tree-MTP, `0` with stock | Set `0` to disable top-k. |
 | `TENSORFOLD_API_KEY` | empty | Empty generates a key on first real start. |
 | `API_KEY_FILE` | `$HOME/.local/state/nemochonk-nano-tf/api_key` | Generated key file, mode `600`. |
 | `AUTO_GENERATE_API_KEY` | `1` | `1` generates a key for non-loopback binds. |
@@ -134,7 +177,7 @@ Select another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 | `STATE_DIR` | `$HOME/.local/state/nemochonk-nano-tf` | Locks, generated key, runtime state. |
 | `LOG_DIR` | `$HOME/.cache/tensorfold-nemochonk/logs` | Archived container logs. |
 | `CONTAINER_NAME` | `nemochonk-nano-tf` | Docker container name. |
-| `IMAGE` | `tensorfold-nemochonk:main-dcb3079-sm121` | Docker image name; leave unchanged. |
+| `IMAGE` | `tensorfold-nemochonk:main-dcb3079-sm121-gb10-p4-v1` | Stock omits the `-gb10-p4-v1` suffix. |
 | `TF_REF` / `TF_SM` | `dcb30798…` / `121` | Pinned TensorFold commit and CUDA arch. |
 | `BASE_IMAGE` | `nvcr.io/nvidia/pytorch:26.07-py3` | NVIDIA base image for the build. |
 
@@ -168,8 +211,8 @@ updating only the settings you accept and preserving comments and every other li
 `--write` to apply the four settings to an existing file without asking, or `--config-path` to
 choose a different file.
 
-`./start.sh` runs this check automatically the first time you start without a `model-config.env`
-(interactive terminals only; skipped for `DRY_RUN=1` and non-interactive starts).
+`./start.sh` runs unattended and leaves configuration files untouched.
+Run `python3 scripts/check_memory.py` separately to choose memory settings.
 
 ## Start arguments
 
@@ -381,10 +424,9 @@ pass it with `--api-key` or export `TENSORFOLD_API_KEY` first.
 
 ## Measured results
 
-The tables below were provided as benchmark output from a target run. They predate the
-Python-workload and default context/repetition changes; new default runs produce separate
-Prose and Python tables, three decode repetitions, one prefill repetition, and prefill
-contexts only through 128K unless larger contexts are explicitly requested.
+The historical tables below predate [GB10 Tree-MTP](#gb10-tree-mtp) and the Python
+workload. Current runs produce separate prose and Python tables, three decode
+repetitions, one prefill repetition and prefill contexts up to 128K by default.
 
 #### Decode (Mistral 5 Nano · tensorfold MTP on, Prose · temp 1 · thinking on · top_k 20)
 

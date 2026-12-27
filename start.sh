@@ -4,16 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-# When no model-config.env exists yet, offer an interactive memory fit check to
-# choose a configuration that fits this machine. Skipped for dry runs and when
-# stdin is not a terminal, so scripted and non-interactive starts are unaffected.
-if [[ ! -f model-config.env && "${DRY_RUN:-0}" != "1" && -t 0 ]] && command -v python3 >/dev/null 2>&1; then
-  printf '[start.sh] model-config.env not found; running a memory fit check\n'
-  python3 scripts/check_memory.py || true
-fi
-
-source ./scripts/config.sh
-
 usage() {
   cat <<'EOF'
 Usage: ./start.sh [restart] [extra serve arguments]
@@ -21,6 +11,7 @@ Usage: ./start.sh [restart] [extra serve arguments]
   ./start.sh                 Build/prepare if needed, then start in the background.
   ./start.sh restart         Restart with the current configuration.
   ./start.sh --context 262144
+  GB10_PROFILE=stock ./start.sh restart
   DRAFTS=0 ./start.sh restart
   DRY_RUN=1 ./start.sh       Print the Docker command without changing anything.
   FOREGROUND=1 ./start.sh    Follow container logs until the server exits.
@@ -37,11 +28,19 @@ case "${1:-}" in
 esac
 
 USER_ARGS=("$@")
-for arg in "${USER_ARGS[@]}"; do
-  case "$arg" in
+# Extra serve arguments have the last word. Select the compatible image
+# before sourcing config.sh so prepare.sh and the runtime use the same tag.
+for ((i=0; i<${#USER_ARGS[@]}; i++)); do
+  case "${USER_ARGS[i]}" in
     -h|--help) usage; exit 0 ;;
+    --no-drafts|--drafter|--drafter=*) export GB10_PROFILE=stock ;;
+    --parallel) [[ "${USER_ARGS[i+1]:-}" == 1 ]] || export GB10_PROFILE=stock ;;
+    --parallel=1) ;;
+    --parallel=*) export GB10_PROFILE=stock ;;
   esac
 done
+
+source ./scripts/config.sh
 
 [[ "$DRAFTS" =~ ^(mtp|0|dflash2)$ ]] || die "DRAFTS must be mtp, 0, or dflash2 (got $DRAFTS)"
 [[ "$CONTEXT" =~ ^[1-9][0-9]*$ && "$CONTEXT" -le 1048576 ]] || die "CONTEXT must be 1..1048576"
@@ -93,6 +92,9 @@ SERVE_ARGS=(
   --top-p "$TOP_P"
   --top-k "$TOP_K"
 )
+if [[ "$GB10_TREE_MTP" == 1 ]]; then
+  SERVE_ARGS+=(--thinking --reasoning-effort high)
+fi
 if [[ "$DRAFTS" == "0" ]]; then
   SERVE_ARGS+=(--no-drafts)
 elif [[ "$DRAFTS" == "dflash2" ]]; then
@@ -130,6 +132,10 @@ RUN_CMD=(
   "${SERVE_ARGS[@]}" "${USER_ARGS[@]}"
 )
 
+log "Profile $GB10_PROFILE · image $IMAGE"
+if [[ "$GB10_TREE_MTP" == 1 && "$TOP_K" == 0 ]]; then
+  warn "TOP_K=0 disables GPU top-k by default. Use TOP_K=20 for the benchmark settings."
+fi
 if [[ "$DRY_RUN" == "1" ]]; then
   printf 'Model: %s @ %s\n' "$MODEL_ID" "${MODEL_REVISION:0:8}"
   printf 'Drafts: %s; API: %s; container: %s\n' "$DRAFTS" "$URL" "$CONTAINER_NAME"
@@ -161,7 +167,7 @@ if [[ "$PREPARE" != "0" ]]; then
   ./scripts/prepare.sh
 fi
 
-docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Image $IMAGE is missing; run scripts/prepare.sh"
+image_matches || die "Missing or incompatible image $IMAGE for $GB10_PROFILE. Run scripts/prepare.sh --image-only"
 python3 "$REPO_ROOT/scripts/validate_checkpoint.py" "$model_sub" mistral || \
   die "Model snapshot is incomplete or invalid: $model_sub; run scripts/prepare.sh to repair it"
 if [[ "$DRAFTS" == "dflash2" ]]; then

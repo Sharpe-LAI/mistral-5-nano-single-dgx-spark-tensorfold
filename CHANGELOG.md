@@ -9,7 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Single-stream GB10 Tree-MTP with three nodes, a 64K draft shortlist, GPU top-k
+  and decode overlap. Set `GB10_PROFILE=stock` to use the original engine.
+
 ### Changed
+
+- Compatible single-stream MTP launches now use the tuned image and default to
+  top-k 20 with thinking on and high effort. Existing sampling settings still apply.
+- Startup runs unattended. The optional memory configuration wizard remains
+  available through `python3 scripts/check_memory.py`.
 
 ### Fixed
 

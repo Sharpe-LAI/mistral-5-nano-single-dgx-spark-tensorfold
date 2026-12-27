@@ -1,6 +1,9 @@
 .git
 .env
+model-config.env
 __pycache__/
 *.py[cod]
 *.log
 .DS_Store
+
+overnight-runs/

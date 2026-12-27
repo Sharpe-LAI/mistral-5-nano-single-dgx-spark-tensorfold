@@ -32,8 +32,16 @@ RUN set -eux; \
     git fetch --depth 1 origin "${TF_REF}"; \
     git checkout -q --detach FETCH_HEAD
 
+ARG GB10_TREE_MTP=0
+COPY patches/gb10-phase2.patch patches/gb10-phase4.patch /tmp/
 RUN set -eux; \
     cd /tensorfold; \
+    if [ "$GB10_TREE_MTP" = 1 ]; then \
+      test "$TF_SM" = 121; \
+      git apply /tmp/gb10-phase2.patch; \
+      git apply /tmp/gb10-phase4.patch; \
+      export NVCC_PREPEND_FLAGS="-std=c++17"; \
+    fi; \
     /opt/zig/zig build nemochonk-cuda-serve \
       -Dnemochonk-nvcc=/usr/local/cuda/bin/nvcc \
       -Dnemochonk-sm="${TF_SM}" \
@@ -58,6 +66,9 @@ RUN set -eux; \
 FROM ${BASE_IMAGE}
 ARG TF_REF
 ARG TF_SM
+ARG GB10_TREE_MTP=0
+# Keep the labels of the benchmark image so existing Spark builds are reusable.
+LABEL tf.gb10_phase2="${GB10_TREE_MTP}" tf.gb10_phase4="${GB10_TREE_MTP}"
 COPY --from=builder /opt/tensorfold /opt/tensorfold
 RUN ln -sf /opt/tensorfold/native/bin/tensorfold-nemochonk /usr/local/bin/tensorfold-nemochonk && \
     /opt/tensorfold/native/bin/tensorfold-nemochonk --version || true

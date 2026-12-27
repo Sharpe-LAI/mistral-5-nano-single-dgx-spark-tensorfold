@@ -1,0 +1,249 @@
+diff --git a/zig/kernels/cuda/nemochonk/nc_route.cu b/zig/kernels/cuda/nemochonk/nc_route.cu
+index 587d02d..5ab0ee6 100644
+--- a/zig/kernels/cuda/nemochonk/nc_route.cu
++++ b/zig/kernels/cuda/nemochonk/nc_route.cu
+@@ -376,2 +376,27 @@ extern "C" __global__ void __launch_bounds__(1024) nc_df2_tree_walk(
+   if (t == 0u) parents_out[15] = static_cast<int32_t>(emitted);
+ }
++
++// Each group can contribute at most 32 tokens to the global top 32.
++// Stable radix sort on gpu_rule.key preserves ascending token IDs at ties.
++// Decode only, 64 contiguous groups per 262144-token row. The output fits
++// argmax_part after the last consumer of that workspace has finished.
++#include <cub/block/block_radix_sort.cuh>
++extern "C" __global__ void nc_mtp_candidates(const float* logits, uint32_t* output) {
++  using Sort = cub::BlockRadixSort<uint32_t, 256, 16, uint32_t>;
++  __shared__ typename Sort::TempStorage tmp;
++  uint32_t keys[16], ids[16];
++  const uint32_t start = blockIdx.x * 4096 + threadIdx.x * 16;
++  #pragma unroll
++  for (int i = 0; i < 16; ++i) {
++    ids[i] = start + i;
++    const uint32_t b = __float_as_uint(logits[blockIdx.y * 262144 + ids[i]]);
++    keys[i] = b & 0x80000000u ? ~b : b | 0x80000000u;
++  }
++  Sort(tmp).SortDescendingBlockedToStriped(keys, ids);
++  if (threadIdx.x < 32) {
++    const uint32_t dst = blockIdx.y * 4096 + blockIdx.x * 32 + threadIdx.x;
++    const uint32_t key = keys[0];
++    output[dst] = key & 0x80000000u ? key ^ 0x80000000u : ~key;
++    output[dst + 2048] = ids[0];
++  }
++}
+diff --git a/zig/src/core/lanes/depth.zig b/zig/src/core/lanes/depth.zig
+index 3897019..24c55a9 100644
+--- a/zig/src/core/lanes/depth.zig
++++ b/zig/src/core/lanes/depth.zig
+@@ -333,5 +333,5 @@ pub const Rule = struct {
+         const d: i64 = if (who.finished or who.draft_room <= 1) 0 else if (budget) |b| b else if (r.granted_depth)
+             try r.grantDepth(who.*)
+-        else if (r.node_probabilities and !(r.k.floor_rates or (who.sampled and r.confidence_floor != null)))
++        else if (r.k.tree_budget or (r.node_probabilities and !(r.k.floor_rates or (who.sampled and r.confidence_floor != null))))
+             @min(@as(i64, r.most_drafts), @max(1, who.draft_room - 1))
+         else
+diff --git a/zig/src/core/lanes/depth_constants.zig b/zig/src/core/lanes/depth_constants.zig
+index 2a29373..5dec302 100644
+--- a/zig/src/core/lanes/depth_constants.zig
++++ b/zig/src/core/lanes/depth_constants.zig
+@@ -4,4 +4,7 @@ pub const Constants = struct {
+     shared_step_ms: ?f64 = null, // a shared round's head step, when it differs from the lone price
+
++    // Give a lone cost-pruned tree the whole node budget. Its own planner
++    // prices each prefix, instead of pricing all nodes as serial MTP steps.
++    tree_budget: bool = false,
+     adaptive_depth: bool = false,
+     depth_rate: f64 = 0.15, // weight of the newest round in a depth's acceptance
+diff --git a/zig/src/families/nemochonk/cuda/backend.zig b/zig/src/families/nemochonk/cuda/backend.zig
+index 2148434..f2ab2f8 100644
+--- a/zig/src/families/nemochonk/cuda/backend.zig
++++ b/zig/src/families/nemochonk/cuda/backend.zig
+@@ -36,4 +36,8 @@ pub const CudaBackend = struct {
+     use_mtp: bool,
+     use_tree: bool = false,
++    tree_depth: u32 = 3,
++    gpu_topk: bool = false,
++    checked_rows: u32 = 0,
++    tree_seen: bool = false,
+     taps: ?backend_taps.TapStore = null,
+     on_release: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque, *lanes.Stream) void } = null,
+@@ -464,4 +468,13 @@ pub const CudaBackend = struct {
+         }
+
++        // Preserve the host sampler, seed and original token IDs. At T=1 the
++        // raw float keys have the sampling order. With top_p=1 the probability
++        // mass outside top_k is irrelevant. Never compact a masked window.
++        const compact = m.gpu_topk and windows.len == 1 and windows[0].masks.len == 0 and
++            if (windows[0].stream.sampling) |s| s.temperature == 1 and s.top_p == 1 and s.top_k > 0 and s.top_k <= 32 else false;
++        if (compact) {
++            try m.k.mtpCandidates(m.stream, m.scratch.ref("logits"), m.scratch.ref("argmax_part"), @intCast(total));
++            try m.d.check(m.d.api.cuMemcpyDtoHAsync_v2(m.scratch.h_candidates.slice(u32).ptr, m.scratch.argmax_part.ptr, total * 4096 * 4, m.stream.handle), "cuMemcpyDtoHAsync");
++        }
+         const all_toks = try m.syncTokens(total);
+
+@@ -479,4 +492,17 @@ pub const CudaBackend = struct {
+                 if (is_greedy and mask.len == 0) {
+                     sampled.* = all_toks[row];
++                } else if (compact) {
++                    const start = row * 4096;
++                    const scores = m.scratch.h_candidates.slice(f32)[start..][0..2048];
++                    const map = m.scratch.h_candidates.slice(u32)[start + 2048 ..][0..2048];
++                    const token = try lanes.gpu_full.sample(m.a, scores, w.stream.sampling.?, @intCast(w.positions[r]), map);
++                    if (m.checked_rows < 16) {
++                        try m.scratch.logits.download(row * vocab * 4, std.mem.sliceAsBytes(m.logits(sl)));
++                        const reference = try m.draw(w.stream, m.logits(sl), all_toks[row], w.positions[r], mask);
++                        if (reference != token) return error.TopKParityFailed;
++                        m.checked_rows += 1;
++                        if (m.checked_rows == 16) std.log.info("GB10 GPU top-k verified", .{});
++                    }
++                    sampled.* = token;
+                 } else {
+                     std.debug.assert(any_needs_logits);
+@@ -551,5 +577,9 @@ pub const CudaBackend = struct {
+
+             const lone = requests.len == 1 and helpers.activeSlots(m.slots) <= 1;
+-            try tree_draft.runDraftSlot(m.model, m.k, &m.state, &m.scratch, m.stream, slot, rec, sync_ids_buf[0..sync_rows], mtp_start, depth, m.use_tree and lone, &m.graphs);
++            try tree_draft.runDraftSlot(m.model, m.k, &m.state, &m.scratch, m.stream, slot, rec, sync_ids_buf[0..sync_rows], mtp_start, depth, if (m.use_tree and lone) m.tree_depth else 0, &m.graphs);
++            if (rec.held_is_tree and !m.tree_seen) {
++                m.tree_seen = true;
++                std.log.info("GB10 Tree-MTP active", .{});
++            }
+         }
+     }
+@@ -557,5 +587,9 @@ pub const CudaBackend = struct {
+     fn heldTree(ptr: *anyopaque, s: *lanes.Stream, gpa: std.mem.Allocator) !?lanes.stream.Held {
+         const m = self(ptr);
+-        return helpers.dupeHeldTree(&m.slots[try m.find(s)], gpa);
++        const rec = &m.slots[try m.find(s)];
++        // Pruning may leave zero or one token. The engine otherwise assumes
++        // the entire requested node count was produced as a linear chain.
++        if (m.use_tree and !rec.held_is_tree) return .{ .count = rec.held_count };
++        return helpers.dupeHeldTree(rec, gpa);
+     }
+
+diff --git a/zig/src/families/nemochonk/cuda/kernels.zig b/zig/src/families/nemochonk/cuda/kernels.zig
+index fdaad7d..a0091bd 100644
+--- a/zig/src/families/nemochonk/cuda/kernels.zig
++++ b/zig/src/families/nemochonk/cuda/kernels.zig
+@@ -73,4 +73,5 @@ pub const Kernels = struct {
+     argmax_part: Function,
+     argmax_join: Function,
++    mtp_candidates: Function,
+     dsa_compact_path: Function,
+
+@@ -205,4 +206,5 @@ pub const Kernels = struct {
+             .argmax_part = try m_route.function("nc_argmax_f32_part"),
+             .argmax_join = try m_route.function("nc_argmax_f32_join"),
++            .mtp_candidates = try m_route.function("nc_mtp_candidates"),
+             .dsa_compact_path = try m_route.function("nc_dsa_compact_path"),
+             .bf16 = .{
+@@ -465,4 +467,11 @@ pub const Kernels = struct {
+     }
+
++    pub fn mtpCandidates(k: *const Kernels, s: Stream, logits: Ref, parts: Ref, rows: u32) !void {
++        var args = Args{};
++        args.add(logits.ptr);
++        args.add(parts.ptr);
++        try launch(k.mtp_candidates, .{ .grid = .{ .x = 64, .y = rows }, .block = .{ .x = 256 } }, s, &args);
++    }
++
+     pub fn argmaxF32(k: *const Kernels, s: Stream, logits: Ref, parts: Ref, out: Ref, rows: u32, V: u32) !void {
+         var a1 = Args{};
+diff --git a/zig/src/families/nemochonk/cuda/round.zig b/zig/src/families/nemochonk/cuda/round.zig
+index 8a23375..1141116 100644
+--- a/zig/src/families/nemochonk/cuda/round.zig
++++ b/zig/src/families/nemochonk/cuda/round.zig
+@@ -166,4 +166,5 @@ pub const Scratch = struct {
+     h_tokens: HostBuffer,
+     h_draft_top4: HostBuffer,
++    h_candidates: HostBuffer,
+
+     pub fn init(d: *const Driver, c: *const Config, rows_max: u32, max_ctx: u32) !Scratch {
+@@ -300,4 +301,6 @@ pub const Scratch = struct {
+         s.h_draft_top4 = try HostBuffer.alloc(d, 16 * @sizeOf(kernels.DraftTop4Out));
+         errdefer s.h_draft_top4.free();
++        s.h_candidates = try HostBuffer.alloc(d, @as(usize, logits_rows) * 2048 * 8);
++        errdefer s.h_candidates.free();
+         s.s_moe = try cuda.Stream.init(d, true);
+         errdefer s.s_moe.deinit();
+@@ -441,4 +444,5 @@ pub const Scratch = struct {
+         s.ev_fork.deinit();
+         s.s_moe.deinit();
++        s.h_candidates.free();
+         s.h_draft_top4.free();
+         s.h_tokens.free();
+diff --git a/zig/src/families/nemochonk/cuda/serve_engine.zig b/zig/src/families/nemochonk/cuda/serve_engine.zig
+index a2fb16e..32f4372 100644
+--- a/zig/src/families/nemochonk/cuda/serve_engine.zig
++++ b/zig/src/families/nemochonk/cuda/serve_engine.zig
+@@ -233,7 +233,21 @@ fn inner(_: A, gpa: A, io: std.Io, o: api.Open, problem: *[]const u8) !api.Opene
+
+     const active_backend = if (h.drafted) |*dr| dr.backend() else m.backend();
+-    const model_facts = if (h.drafted) |*dr| dr.facts(m.facts()) else m.facts();
+-    const max_drafts: u32 = if (use_dflash2) family.backend.window - 1 else if (use_mtp) 3 else 0;
+-    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, max_drafts);
++    if (!use_mtp or !m.use_mtp or streams != 1) return error.Phase4RequiresSingleMtp;
++    const depth = try env.read(u32, "TF_NEMOCHONK_MTP_DEPTH", 3);
++    const nodes = try env.read(u32, "TF_NEMOCHONK_MTP_NODES", 0);
++    const vocab = try env.read(u32, "TF_NEMOCHONK_MTP_VOCAB", 32768);
++    if (depth < 1 or depth > 4 or nodes > 7 or nodes == 1 or
++        (vocab != 16384 and vocab != 32768 and vocab != 65536) or
++        m.model.head.draft_lm_head == null or vocab > m.model.head.draft_lm_head.?.rows()) return error.InvalidEnvironment;
++    m.scratch.draft_vocab = vocab;
++    m.use_tree = nodes != 0;
++    m.tree_depth = depth;
++    m.gpu_topk = try env.read(bool, "TF_NEMOCHONK_GPU_TOPK", false);
++    if (m.gpu_topk and c.vocab != 262144) return error.UnsupportedTopKVocab;
++    var model_facts = m.facts();
++    model_facts.drafts = if (m.use_tree) nodes else depth;
++    h.config = try lanes.Config.init(gpa, model_facts, family.backend.window, model_facts.drafts);
++    h.config.?.k.tree_budget = m.use_tree;
++    std.log.info("GB10 phase4: depth={d} nodes={d} vocab={d} gpu_topk={}", .{ depth, nodes, vocab, m.gpu_topk });
+     h.clock = .{ .io = io };
+     h.core = lanes.Engine.init(gpa, &h.config.?, active_backend, h.clock.clock());
+diff --git a/zig/src/families/nemochonk/cuda/tree_draft.zig b/zig/src/families/nemochonk/cuda/tree_draft.zig
+index f46344c..83e06bc 100644
+--- a/zig/src/families/nemochonk/cuda/tree_draft.zig
++++ b/zig/src/families/nemochonk/cuda/tree_draft.zig
+@@ -338,5 +338,5 @@ pub fn runDraftSlot(
+     mtp_start: u32,
+     depth: u32,
+-    use_tree: bool,
++    tree_depth: u32,
+     graphs: *forward.GraphCache,
+ ) !void {
+@@ -347,7 +347,12 @@ pub fn runDraftSlot(
+         return;
+     }
+-    if (use_tree and depth >= 2 and m.head.draft_lm_head != null) {
++    // Reserve room for every possible MTP KV write (at most two per
++    // level), also when pruning will return just one node.
++    if (tree_depth > 0 and depth >= 2 and m.head.draft_lm_head != null and
++        mtp_start + sync_rows + @max(depth + 1, 2 * tree_depth) <= st.limits.max_ctx)
++    {
+         const plan = try absorbAndDraftTree(m, k, st, sc, s, slot, sync_ids, mtp_start, .{
+             .max_nodes = @min(depth, 7),
++            .max_depth = @min(tree_depth, depth),
+         }, graphs);
+         rec.mtp_pos = mtp_start + sync_rows;
+diff --git a/zig/src/platform/environment_nemochonk.zig b/zig/src/platform/environment_nemochonk.zig
+index 614aa59..c9e4123 100644
+--- a/zig/src/platform/environment_nemochonk.zig
++++ b/zig/src/platform/environment_nemochonk.zig
+@@ -2,4 +2,8 @@ const Rule = @import("environment.zig").Rule;
+
+ pub const rules = [_]Rule{
++    .{ .name = "TF_NEMOCHONK_MTP_DEPTH", .scope = .cuda, .kind = .u32, .min = 1, .max = 4, .forms = "1 through 4" },
++    .{ .name = "TF_NEMOCHONK_MTP_NODES", .scope = .cuda, .kind = .u32, .min = 0, .max = 7, .forms = "0 through 7" },
++    .{ .name = "TF_NEMOCHONK_MTP_VOCAB", .scope = .cuda, .kind = .u32, .min = 16384, .max = 65536, .forms = "16384 through 65536" },
++    .{ .name = "TF_NEMOCHONK_GPU_TOPK", .scope = .cuda, .kind = .flag, .forms = "0 through 1" },
+     .{ .name = "TF_NEMOCHONK_MTP", .scope = .metal, .also = .cuda, .kind = .flag, .forms = "0 or 1 (default 1 when MTP weights exist)" },
+     .{ .name = "TF_NEMOCHONK_PRIVATE_EXPERTS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1 when host RAM >= 128 GiB)" },
+@@ -17,4 +21,8 @@ pub const rules = [_]Rule{
+ pub fn cases(comptime Case: type) []const Case {
+     return &.{
++        .{ .name = "TF_NEMOCHONK_MTP_DEPTH", .raw = "3", .n = 3 },
++        .{ .name = "TF_NEMOCHONK_MTP_NODES", .raw = "0", .n = 0 },
++        .{ .name = "TF_NEMOCHONK_MTP_VOCAB", .raw = "32768", .n = 32768 },
++        .{ .name = "TF_NEMOCHONK_GPU_TOPK", .raw = "1", .n = 1 },
+         .{ .name = "TF_NEMOCHONK_MTP", .raw = "0", .n = 0 },
+         .{ .name = "TF_NEMOCHONK_MTP", .raw = "1", .n = 1 },

@@ -64,10 +64,7 @@ PY
 
 build_image() {
   command -v docker >/dev/null 2>&1 || die "Docker is required to build the image"
-  local have_ref have_sm
-  have_ref=$(docker image inspect -f '{{index .Config.Labels "tf.ref"}}' "$IMAGE" 2>/dev/null || true)
-  have_sm=$(docker image inspect -f '{{index .Config.Labels "tf.sm"}}' "$IMAGE" 2>/dev/null || true)
-  if (( ! REBUILD )) && [[ "$have_ref" == "$TF_REF" && "$have_sm" == "$TF_SM" ]]; then
+  if (( ! REBUILD )) && image_matches; then
     log "Image $IMAGE is already built for TensorFold ${TF_REF:0:7}, SM$TF_SM"
     return
   fi
@@ -87,6 +84,7 @@ build_image() {
     --build-arg "ZIG_VERSION=$ZIG_VERSION" \
     --build-arg "ZIG_SHA256=$ZIG_SHA256" \
     --build-arg "TF_SM=$TF_SM" \
+    --build-arg "GB10_TREE_MTP=$GB10_TREE_MTP" \
     --build-arg "TF_RELEASE_URL=$TF_RELEASE_URL" \
     --build-arg "TF_RELEASE_AARCH64_SHA256=$TF_RELEASE_AARCH64_SHA256" \
     --build-arg "TF_BUILD_JOBS=$build_jobs" \

@@ -46,7 +46,8 @@ DRAFTER_REVISION="${DRAFTER_REVISION:-58774b4a72a121a0ed1dfdb33de1504649b11a3f}"
 
 # Docker and the dedicated TensorFold NemoChonk CUDA build.
 TF_REPO="${TF_REPO:-https://github.com/ashhart/TensorFold.git}"
-TF_REF="${TF_REF:-dcb30798b53d3b49da5f5bf829f9460ad80c9dcc}"
+_pinned_ref=dcb30798b53d3b49da5f5bf829f9460ad80c9dcc
+TF_REF="${TF_REF:-$_pinned_ref}"
 ZIG_VERSION="${ZIG_VERSION:-0.17.0}"
 ZIG_SHA256="${ZIG_SHA256:-9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8}"
 TF_RELEASE_VERSION="${TF_RELEASE_VERSION:-1.4.7}"
@@ -54,7 +55,6 @@ TF_RELEASE_URL="${TF_RELEASE_URL:-https://github.com/ashhart/TensorFold/releases
 TF_RELEASE_AARCH64_SHA256="${TF_RELEASE_AARCH64_SHA256:-6083bfb04371858f87b5a4f3831ffe34d89aadf2201f1fb4bae350241bc32571}"
 TF_SM="${TF_SM:-121}"
 BASE_IMAGE="${BASE_IMAGE:-nvcr.io/nvidia/pytorch:26.07-py3}"
-IMAGE="${IMAGE:-tensorfold-nemochonk:main-${TF_REF:0:7}-sm${TF_SM}}"
 CONTAINER_NAME="${CONTAINER_NAME:-nemochonk-nano-tf}"
 
 # LAN access is the requested default. start.sh requires or generates an API key.
@@ -69,15 +69,57 @@ PROMPT_CACHE_GIB="${PROMPT_CACHE_GIB:-16}"
 MAX_TOKENS="${MAX_TOKENS:-32768}"
 TEMPERATURE="${TEMPERATURE:-1.0}"
 TOP_P="${TOP_P:-1.0}"
-TOP_K="${TOP_K:-0}"
 
 # Engine switches. These are passed through to the container.
 export TF_NEMOCHONK_GRAPHS="${TF_NEMOCHONK_GRAPHS:-1}"
 export TF_NEMOCHONK_SHORTLIST="${TF_NEMOCHONK_SHORTLIST:-1}"
 export TF_NEMOCHONK_MTP="${TF_NEMOCHONK_MTP:-1}"
-export TF_NEMOCHONK_DF2_GB10_COSTS="${TF_NEMOCHONK_DF2_GB10_COSTS:-1}"
-export TF_NEMOCHONK_DF2_SHORTLIST_VOCAB="${TF_NEMOCHONK_DF2_SHORTLIST_VOCAB:-32768}"
-export TF_NEMOCHONK_DF2_QUANT="${TF_NEMOCHONK_DF2_QUANT:-lbf11}"
+if [[ "$DRAFTS" == dflash2 ]]; then
+  export TF_NEMOCHONK_DF2_GB10_COSTS="${TF_NEMOCHONK_DF2_GB10_COSTS:-1}"
+  export TF_NEMOCHONK_DF2_SHORTLIST_VOCAB="${TF_NEMOCHONK_DF2_SHORTLIST_VOCAB:-32768}"
+  export TF_NEMOCHONK_DF2_QUANT="${TF_NEMOCHONK_DF2_QUANT:-lbf11}"
+fi
+
+# The tested Tree-MTP binary requires the pinned SM121 server, one lane
+# and the checkpoint's built-in MTP shortlist. Preserve custom/legacy images.
+GB10_PROFILE="${GB10_PROFILE:-auto}"
+_tree_profile=bf16-3n-64k-topk
+_tree_suffix=-gb10-p4-v1
+_tree_ok=0
+if [[ "$TF_REF" == "$_pinned_ref" && "$TF_SM" == 121 && "$PARALLEL" == 1 &&
+      "$DRAFTS" == mtp && "$TF_NEMOCHONK_MTP" == 1 && "$TF_NEMOCHONK_SHORTLIST" == 1 ]]; then
+  _tree_ok=1
+fi
+if [[ "$GB10_PROFILE" == auto ]]; then
+  GB10_PROFILE=stock
+  if [[ "$_tree_ok" == 1 && ( -z "${IMAGE:-}" || "$IMAGE" == *"$_tree_suffix" ) ]]; then
+    GB10_PROFILE="$_tree_profile"
+  fi
+fi
+IMAGE="${IMAGE:-tensorfold-nemochonk:main-${TF_REF:0:7}-sm${TF_SM}}"
+GB10_TREE_MTP=0
+case "$GB10_PROFILE" in
+  "$_tree_profile")
+    if [[ "$_tree_ok" != 1 ]]; then
+      echo "Tree-MTP requires the pinned TF_REF, SM121, PARALLEL=1, DRAFTS=mtp and MTP + shortlist enabled" >&2
+      exit 1
+    fi
+    GB10_TREE_MTP=1
+    [[ "$IMAGE" == *"$_tree_suffix" ]] || IMAGE+="$_tree_suffix"
+    TOP_K="${TOP_K:-20}"
+    export TF_NEMOCHONK_MTP_NODES=3 TF_NEMOCHONK_MTP_DEPTH=3 TF_NEMOCHONK_MTP_VOCAB=65536
+    export TF_NEMOCHONK_GPU_TOPK=1 TF_NEMOCHONK_DECODE_OVERLAP=1 TF_NEMOCHONK_SPARSE_W2=0
+    export TF_NEMOCHONK_MX8_GDP=0 TF_NEMOCHONK_MX8_TRUNK=0 TF_NEMOCHONK_MX8_HEAD=0
+    export TF_NEMOCHONK_TC_GDP=0 TF_NEMOCHONK_TC_MOE=0
+    export TF_ADAPTIVE_DEPTH=0 TF_INDEXED_SUFFIX=0 TF_EDIT_CACHE=0 TF_SUFFIX_VOTE=0
+    ;;
+  stock)
+    IMAGE="${IMAGE%"$_tree_suffix"}"
+    TOP_K="${TOP_K:-0}"
+    ;;
+  *) echo "GB10_PROFILE must be auto, stock or $_tree_profile" >&2; exit 1 ;;
+esac
+unset _tree_profile _tree_suffix _tree_ok _pinned_ref
 export TENSORFOLD_MEMORY_RESERVE_GIB="${TENSORFOLD_MEMORY_RESERVE_GIB:-8}"
 export TENSORFOLD_NO_UPDATE_CHECK="${TENSORFOLD_NO_UPDATE_CHECK:-1}"
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-0}"
@@ -97,6 +139,20 @@ PREPARE="${PREPARE:-auto}"
 MEM_CHECK="${MEM_CHECK:-1}"
 MEM_NEED_GIB="${MEM_NEED_GIB:-90}"
 MIN_FREE_GB="${MIN_FREE_GB:-80}"
+
+image_matches() {
+  local ref sm tree overlap
+  ref=$(docker image inspect -f '{{index .Config.Labels "tf.ref"}}' "$IMAGE" 2>/dev/null) || return 1
+  sm=$(docker image inspect -f '{{index .Config.Labels "tf.sm"}}' "$IMAGE" 2>/dev/null) || return 1
+  [[ "$ref" == "$TF_REF" && "$sm" == "$TF_SM" ]] || return 1
+  tree=$(docker image inspect -f '{{index .Config.Labels "tf.gb10_phase4"}}' "$IMAGE" 2>/dev/null) || return 1
+  if [[ "$GB10_TREE_MTP" == 1 ]]; then
+    overlap=$(docker image inspect -f '{{index .Config.Labels "tf.gb10_phase2"}}' "$IMAGE" 2>/dev/null) || return 1
+    [[ "$tree" == 1 && "$overlap" == 1 ]]
+  else
+    [[ "$tree" != 1 ]]
+  fi
+}
 
 repo_cache_dir() {
   printf '%s/hub/models--%s' "$HF_CACHE" "${1//\//--}"

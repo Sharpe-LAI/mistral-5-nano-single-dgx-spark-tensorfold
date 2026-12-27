@@ -76,12 +76,6 @@ python3 "$SCRIPT_DIR/validate_checkpoint.py" "$model_sub" mistral
 [[ "$DRAFTS" != "dflash2" ]] || python3 "$SCRIPT_DIR/validate_checkpoint.py" "$(drafter_snapshot)" drafter
 
 command -v docker >/dev/null 2>&1 || die "Docker is required to use the offline image"
-image_matches() {
-  local ref sm
-  ref=$(docker image inspect -f '{{index .Config.Labels "tf.ref"}}' "$IMAGE" 2>/dev/null || true)
-  sm=$(docker image inspect -f '{{index .Config.Labels "tf.sm"}}' "$IMAGE" 2>/dev/null || true)
-  [[ "$ref" == "$TF_REF" && "$sm" == "$TF_SM" ]]
-}
 if ! image_matches; then
   [[ -f "$WORK_DIR/image.tar" ]] || die "Bundle has no image.tar: $WORK_DIR/image.tar"
   log "Loading offline image from $WORK_DIR/image.tar"
