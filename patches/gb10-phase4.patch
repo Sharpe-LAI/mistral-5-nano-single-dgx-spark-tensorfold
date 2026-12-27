@@ -247,3 +247,44 @@ index 614aa59..c9e4123 100644
 +        .{ .name = "TF_NEMOCHONK_GPU_TOPK", .raw = "1", .n = 1 },
          .{ .name = "TF_NEMOCHONK_MTP", .raw = "0", .n = 0 },
          .{ .name = "TF_NEMOCHONK_MTP", .raw = "1", .n = 1 },
+diff --git a/zig/src/platform/environment_nemochonk_test.zig b/zig/src/platform/environment_nemochonk_test.zig
+--- a/zig/src/platform/environment_nemochonk_test.zig
++++ b/zig/src/platform/environment_nemochonk_test.zig
+@@ -15,8 +15,20 @@
+ test "NemoChonk env: each flag accepts 0 and 1" {
+     for (nc.rules) |r| {
++        if (r.kind != .flag) continue;
+         try t.expect(!try e.value(bool, r.name, "0", true));
+         try t.expect(try e.value(bool, r.name, "1", false));
+         try t.expectError(error.InvalidEnvironment, e.parse(r.name, "2"));
+     }
++}
++
++test "NemoChonk env: CUDA Tree-MTP registry bounds" {
++    try t.expectEqual(@as(u32, 3), try e.value(u32, "TF_NEMOCHONK_MTP_DEPTH", "3", 0));
++    try t.expectError(error.InvalidEnvironment, e.parse("TF_NEMOCHONK_MTP_DEPTH", "0"));
++    try t.expectError(error.InvalidEnvironment, e.parse("TF_NEMOCHONK_MTP_DEPTH", "5"));
++    try t.expectEqual(@as(u32, 3), try e.value(u32, "TF_NEMOCHONK_MTP_NODES", "3", 0));
++    try t.expectError(error.InvalidEnvironment, e.parse("TF_NEMOCHONK_MTP_NODES", "8"));
++    try t.expectEqual(@as(u32, 65536), try e.value(u32, "TF_NEMOCHONK_MTP_VOCAB", "65536", 0));
++    try t.expectError(error.InvalidEnvironment, e.parse("TF_NEMOCHONK_MTP_VOCAB", "16383"));
++    try t.expectError(error.InvalidEnvironment, e.parse("TF_NEMOCHONK_MTP_VOCAB", "65537"));
+ }
+
+diff --git a/docs/environment.md b/docs/environment.md
+--- a/docs/environment.md
++++ b/docs/environment.md
+@@ -615,4 +615,13 @@
+ | --- | --- | --- | --- |
+ | `TF_NEMOCHONK_MTP` | Exactly `0` or `1` | `1` when Tree-MTP weights exist | Metal and CUDA: disable or keep multi-token prediction draft rounds. |
++| `TF_NEMOCHONK_MTP_DEPTH` | `1` through `4` | `3` | CUDA draft depth. |
++| `TF_NEMOCHONK_MTP_NODES` | `0` or `2` through `7` | `0` | CUDA draft tree budget. Zero selects linear drafting. |
++| `TF_NEMOCHONK_MTP_VOCAB` | `16384`, `32768` or `65536` | `32768` | CUDA draft vocabulary size, limited by the draft head. |
++| `TF_NEMOCHONK_GPU_TOPK` | `0` or `1` | `0` | Select top candidates on the GPU for the 262144-token vocabulary. |
++| `TF_NEMOCHONK_DECODE_OVERLAP` | `0` or `1` | `0` | Overlap independent CUDA decode work. |
++| `TF_NEMOCHONK_SPARSE_W2` | `0` or `1` | `0` | Skip zero inputs to the CUDA MoE W2 projection. |
++| `TF_NEMOCHONK_MX8_GDP` | `0` or `1` | `0` | Enable MXFP8 for CUDA GDP projections. |
++| `TF_NEMOCHONK_MX8_TRUNK` | `0` or `1` | `0` | Enable MXFP8 for CUDA trunk projections. |
++| `TF_NEMOCHONK_MX8_HEAD` | `0` or `1` | `0` | Enable MXFP8 for the CUDA head. |
+ | `TF_NEMOCHONK_PRIVATE_EXPERTS` | Exactly `0` or `1` | `1` when host RAM ≥ 128 GiB | Metal only: keep routed experts in private host memory instead of sharing the global pool. |
+ | `TF_NEMOCHONK_GRAPHS` | Exactly `0` or `1` | `1` | CUDA only: capture replay graphs for steady decode; `0` forces eager launches. |
