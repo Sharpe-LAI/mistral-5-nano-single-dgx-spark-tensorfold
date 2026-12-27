@@ -20,11 +20,13 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -46,6 +48,7 @@ class Target:
     api_key: str | None
 
 
+ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WORKLOADS = ["prose", "python"]
 DEFAULT_CONTEXTS = [4096, 8192, 16384, 32768, 65536, 131072]
 
@@ -79,9 +82,11 @@ def stream_chat(
     request = urllib.request.Request(
         base.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
-        headers=request_headers(api_key),
         method="POST",
     )
+    # Keep the bearer token on the original request, even if a proxy redirects it.
+    for name, value in request_headers(api_key).items():
+        request.add_unredirected_header(name, value)
     started = time.perf_counter()
     ttft: float | None = None
     completion_tokens = 0
@@ -132,8 +137,10 @@ def stream_chat(
                     if delta.get("tool_calls") and ttft is None:
                         ttft = time.perf_counter() - started
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+        detail = exc.read().decode("utf-8", errors="replace")
+        if api_key:
+            detail = detail.replace(api_key, "[redacted]")
+        raise RuntimeError(f"HTTP {exc.code}: {detail[:500]}") from exc
 
     elapsed = time.perf_counter() - started
     if ttft is None:
@@ -260,39 +267,53 @@ def prefill_level(
     )
 
 
-def config_parallel() -> int | None:
-    """Read PARALLEL from the environment or the selected config file."""
-    env_value = os.environ.get("PARALLEL")
-    if env_value:
-        try:
-            return int(env_value)
-        except ValueError:
-            return None
-
-    root = Path(__file__).resolve().parent.parent
+def config_values(*names: str) -> dict[str, str]:
+    """Read selected launcher settings as data, with environment values first."""
+    values = {name: os.environ[name] for name in names if name in os.environ}
     config_path = os.environ.get("MODEL_CONFIG")
-    if not config_path:
-        model_config = root / "model-config.env"
-        legacy_config = root / ".env"
-        config_path = str(model_config if model_config.exists() else legacy_config)
-    path = Path(config_path)
-    if not path.is_file():
-        return None
+    path = ROOT / (config_path or "model-config.env")
+    if not config_path and not path.is_file():
+        path = ROOT / ".env"
+    if len(values) == len(names) or not path.is_file():
+        return values
     for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[7:].lstrip()
-        if "=" not in line or line.startswith("#"):
+        match = re.match(r"^\s*(?:export\s+)?(\w+)\s*=(.*)$", line)
+        if not match:
             continue
-        key, value = line.split("=", 1)
-        if key.strip() != "PARALLEL":
+        key, raw = match.groups()
+        if key not in names or key in values:
             continue
-        value = value.split("#", 1)[0].strip().strip("'\"")
-        try:
-            return int(value)
-        except ValueError:
-            return None
-    return None
+        quoted = re.fullmatch(r"""(['"])(.*?)\1\s*(?:#.*)?""", raw.strip())
+        values[key] = quoted[2] if quoted else raw.split("#", 1)[0].strip()
+    return values
+
+
+def config_parallel() -> int | None:
+    try:
+        return int(config_values("PARALLEL").get("PARALLEL", ""))
+    except ValueError:
+        return None
+
+
+def local_api_key(url: str) -> str | None:
+    """Only discover credentials from disk for a local TensorFold endpoint."""
+    endpoint = urllib.parse.urlsplit(url)
+    if endpoint.scheme not in ("http", "https") or not re.fullmatch(
+        r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?", endpoint.netloc, re.IGNORECASE
+    ):
+        return None
+    config = config_values("TENSORFOLD_API_KEY", "API_KEY_FILE", "STATE_DIR", "HOST")
+    if config.get("TENSORFOLD_API_KEY"):
+        return config["TENSORFOLD_API_KEY"]
+    # start.sh only uses the generated key when listening on all interfaces.
+    if config.get("HOST") and config["HOST"] not in ("0.0.0.0", "::"):
+        return None
+    state = Path(config.get("STATE_DIR") or Path.home() / ".local/state/nemochonk-nano-tf")
+    key_file = ROOT / (config.get("API_KEY_FILE") or state / "api_key")
+    if not key_file.is_file():
+        return None
+    with key_file.open(encoding="utf-8") as handle:
+        return handle.readline().rstrip("\r\n") or None
 
 
 def docker_parallel(container: str) -> int | None:
@@ -430,7 +451,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--url", default=os.environ.get("API_URL", "http://127.0.0.1:18300"))
     parser.add_argument("--model", default=os.environ.get("MODEL_NAME", "nemochonk-nano-95b"))
     parser.add_argument("--label", default="Mistral 5 Nano", help="Model name used in report headings")
-    parser.add_argument("--api-key", default=os.environ.get("TENSORFOLD_API_KEY"))
+    parser.add_argument(
+        "--api-key",
+        default=os.environ.get("TENSORFOLD_API_KEY") or None,
+        help="Override TENSORFOLD_API_KEY or the local launcher's key. Use '' to disable auth.",
+    )
     parser.add_argument("--mtp", choices=["on", "off", "both"], default="both")
     parser.add_argument("--workloads", nargs="+", choices=["prose", "python"], default=None)
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 2, 3, 4])
@@ -483,9 +508,10 @@ def main() -> int:
     args = parse_args()
     try:
         check_parallel(args)
+        api_key = local_api_key(args.url) if args.api_key is None else args.api_key
         modes = ["on", "off"] if args.mtp == "both" else [args.mtp]
         targets: list[Target] = [
-            Target("tensorfold", mode, args.url, args.model, args.api_key or None)
+            Target("tensorfold", mode, args.url, args.model, api_key or None)
             for mode in modes
         ]
         if args.vllm_url and "on" in modes:

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Local TensorFold benchmarks automatically read the launcher's configured or
+  generated API key. Explicit credentials still take precedence.
 - Compatible single-stream MTP launches now use the tuned image and default to
   top-k 20 with thinking on and high effort. Existing sampling settings still apply.
 - Startup runs unattended. The optional memory configuration wizard remains

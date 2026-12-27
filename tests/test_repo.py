@@ -1011,6 +1011,93 @@ raise SystemExit(1)
             self.assertIn("--parallel 2", result.stdout)
             self.assertIn("[dry-run]", result.stdout)
 
+    def test_benchmark_launcher_key_sources(self) -> None:
+        module = load_benchmark_module()
+        local = "http://localhost:18300"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}, clear=True):
+            root = module.ROOT = Path(tmp)
+            self.assertIsNone(module.local_api_key(local))
+            self.assertFalse((root / ".local").exists())
+            (root / ".env").write_text("STATE_DIR=state\n")
+            (root / "state").mkdir()
+            (root / "state/api_key").write_text("state-key\n")
+            self.assertEqual(module.local_api_key(local), "state-key")
+            (root / "model-config.env").write_text("API_KEY_FILE=custom.key\nexport PARALLEL='3' # test\n")
+            (root / "custom.key").write_text("custom-key\nignored\n")
+            self.assertEqual(module.local_api_key("http://[::1]:18300"), "custom-key")
+            self.assertEqual(module.config_parallel(), 3)
+            os.environ["MODEL_CONFIG"] = "custom.env"
+            (root / "custom.env").write_text('export TENSORFOLD_API_KEY="key#1" # comment\n')
+            self.assertEqual(module.local_api_key(local), "key#1")
+            for url in ("https://remote.example", "http://localhost.example", "http://localhost@remote.example"):
+                self.assertIsNone(module.local_api_key(url))
+            os.environ.update(TENSORFOLD_API_KEY="", API_KEY_FILE=str(root / "custom.key"))
+            self.assertEqual(module.local_api_key(local), "custom-key")
+            os.environ["HOST"] = "127.0.0.1"
+            self.assertIsNone(module.local_api_key(local))
+
+    def test_benchmark_automatic_auth_and_overrides(self) -> None:
+        received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                received.append(self.headers.get("Authorization"))
+                if self.path.startswith("/reject/"):
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(self.headers["Authorization"].encode())
+                    return
+                if self.path.startswith("/redirect/"):
+                    self.send_response(302)
+                    self.send_header("Location", "/next")
+                    self.end_headers()
+                    return
+                self.reply()
+
+            def do_GET(self):
+                received.append(self.headers.get("Authorization"))
+                self.reply()
+
+            def reply(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"usage":{"completion_tokens":1,"prompt_tokens":4}}')
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".local/state/nemochonk-nano-tf/api_key"
+            path.parent.mkdir(parents=True)
+            path.write_text("generated-test-key\n")
+            env = {"HOME": tmp, "MODEL_CONFIG": str(Path(tmp) / "missing.env")}
+            command = [sys.executable, str(ROOT / "tools/benchmark.py"), "--url", url,
+                       "--skip-parallel-check", "--mtp", "on", "--concurrency", "1",
+                       "--contexts", "4", "--workloads", "prose", "--runs", "1"]
+
+            def check(expected, *extra, status=0):
+                received.clear()
+                result = subprocess.run(command + list(extra), env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(received, expected)
+                for token in ("generated-test-key", "env-test-key", "cli-test-key"):
+                    self.assertNotIn(token, result.stdout + result.stderr)
+
+            check(["Bearer generated-test-key"] * 2 + [None, None], "--vllm-url", url)
+            check(["Bearer generated-test-key", None], "--url", url + "/redirect", "--skip-prefill")
+            check(["Bearer generated-test-key"], "--url", url + "/reject", status=1)
+            env["TENSORFOLD_API_KEY"] = "env-test-key"
+            check(["Bearer env-test-key"] * 2)
+            check(["Bearer cli-test-key"] * 2, "--api-key", "cli-test-key")
+            check([None, None], "--api-key", "")
+
     def test_benchmark_markdown_format(self) -> None:
         module = load_benchmark_module()
         args = SimpleNamespace(

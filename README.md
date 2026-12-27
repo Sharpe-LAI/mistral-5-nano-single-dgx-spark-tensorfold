@@ -342,13 +342,23 @@ the extracted weights and image.
 
 ## Benchmarking
 
-Run on the target Spark after starting the server; no arguments are required:
+After starting the default single-stream server, run this on the Spark.
 
 ```bash
-python3 tools/benchmark.py
+python3 tools/benchmark.py --concurrency 1 --mtp on --skip-prefill --runs 5
 ```
 
-Defaults: **prose and Python** decode workloads at concurrency **1, 2, 3, 4**, then prefill
+The benchmark automatically uses the launcher's key on `127.0.0.1`, `localhost`
+and `[::1]`. It checks `--api-key`, then `TENSORFOLD_API_KEY` in the environment
+or launcher config (`MODEL_CONFIG`, `model-config.env` or legacy `.env`). For
+the default LAN bind it then reads `API_KEY_FILE`, normally
+`~/.local/state/nemochonk-nano-tf/api_key` or `$STATE_DIR/api_key`.
+Use `--api-key ''` to skip authentication. For remote TensorFold servers, set
+`TENSORFOLD_API_KEY` in the environment or pass `--api-key`. vLLM credentials
+stay separate.
+
+With no arguments the full benchmark requires `PARALLEL=4`. It runs **prose
+and Python** decode workloads at concurrency **1, 2, 3, 4** and prefill
 at **4K, 8K, 16K, 32K, 64K, 128K**. Decode uses **3 repetitions** (median); prefill uses
 **1 repetition**. Sampling is temperature **1**, thinking **on**, **top_k 20**. Headings
 identify backend, MTP state, and workload:
@@ -388,7 +398,6 @@ endpoints because vLLM MTP is configured server-side, not via the TensorFold req
 python3 tools/benchmark.py \
   --url http://127.0.0.1:18300 \
   --model nemochonk-nano-95b \
-  --api-key '<tensorfold-api-key>' \
   --vllm-url 'http://<vllm-mtp-on-address>:8000' \
   --vllm-no-mtp-url 'http://<vllm-mtp-off-address>:8000' \
   --vllm-model nemochonk-nano-95b \
@@ -419,8 +428,7 @@ python3 tools/benchmark.py --label 'My model' --top-k 20 --no-thinking
 `--container` changes the container inspected for the preflight check. `--runs N` sets decode
 repetitions (default 3, median). `--prefill-runs N` sets prefill repetitions (default 1,
 median). `--timeout` sets the per-request timeout. The full default prefill sweep is slow on a
-1M-context model; start with a smaller `--contexts` list. If the API key was auto-generated,
-pass it with `--api-key` or export `TENSORFOLD_API_KEY` first.
+1M-context model. Start with a smaller `--contexts` list.
 
 ## Measured results
 
