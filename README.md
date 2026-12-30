@@ -136,12 +136,18 @@ cp model-config.env.example model-config.env
 
 Select another file explicitly with `MODEL_CONFIG=/path/to/file ./start.sh`.
 
+Set `CYBER=1` to use the [Cyber checkpoint](https://huggingface.co/sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber)
+instead of the official default. `CYBER=0` (the default) keeps the standard model.
+The Cyber checkpoint follows `main` unless `MODEL_REVISION` is set explicitly; its
+model card contains the applicable license and usage notes.
+
 ### Defaults
 
 | Setting | Default | Notes |
 |---|---|---|
 | `MODEL_ID` | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | Official Mistral 5 Nano checkpoint. |
 | `MODEL_REVISION` | `734979ee6f2e51b194a223139ce58b00f7a6dde2` | Pinned snapshot; empty follows cached `main`. |
+| `CYBER` | `0` | `1` selects `sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber` instead of the official checkpoint. |
 | `DRAFTS` | `mtp` | `mtp` built-in MTP · `0` none · `dflash2` experimental external drafter. |
 | `GB10_PROFILE` | `auto` | Select `bf16-3n-64k-topk` when compatible, or set `stock` to opt out. |
 | `DRAFTER_ID` | `TensorFold/NemoChonk-Nano-95B-A7B-DFlash2` | Only used with `DRAFTS=dflash2`. |
@@ -224,6 +230,7 @@ values win:
 ./start.sh restart --parallel 2 --prompt-cache-gib 8
 DRAFTS=0 ./start.sh restart                 # disable speculative drafting
 DRAFTS=dflash2 ./start.sh restart           # experimental external DFlash2 drafter
+CYBER=1 ./start.sh restart                  # use the Cyber checkpoint
 FOREGROUND=1 ./start.sh                     # follow logs in the foreground
 DRY_RUN=1 ./start.sh --context 65536        # print the Docker command only
 ```

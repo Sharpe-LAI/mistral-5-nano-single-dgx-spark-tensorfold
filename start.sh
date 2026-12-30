@@ -13,6 +13,7 @@ Usage: ./start.sh [restart] [extra serve arguments]
   ./start.sh --context 262144
   GB10_PROFILE=stock ./start.sh restart
   DRAFTS=0 ./start.sh restart
+  CYBER=1 ./start.sh restart
   DRY_RUN=1 ./start.sh       Print the Docker command without changing anything.
   FOREGROUND=1 ./start.sh    Follow container logs until the server exits.
 
@@ -137,7 +138,11 @@ if [[ "$GB10_TREE_MTP" == 1 && "$TOP_K" == 0 ]]; then
   warn "TOP_K=0 disables GPU top-k by default. Use TOP_K=20 for the benchmark settings."
 fi
 if [[ "$DRY_RUN" == "1" ]]; then
-  printf 'Model: %s @ %s\n' "$MODEL_ID" "${MODEL_REVISION:0:8}"
+  if [[ -n "$MODEL_REVISION" ]]; then
+    printf 'Model: %s @ %s\n' "$MODEL_ID" "${MODEL_REVISION:0:8}"
+  else
+    printf 'Model: %s (main)\n' "$MODEL_ID"
+  fi
   printf 'Drafts: %s; API: %s; container: %s\n' "$DRAFTS" "$URL" "$CONTAINER_NAME"
   printf '[dry-run]\n  '
   printf '%q ' "${RUN_CMD[@]}"

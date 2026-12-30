@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CYBER=1` selects the `sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber`
+  checkpoint; `CYBER=0` keeps the official default.
 - Single-stream GB10 Tree-MTP with three nodes, a 64K draft shortlist, GPU top-k
   and decode overlap. Set `GB10_PROFILE=stock` to use the original engine.
 

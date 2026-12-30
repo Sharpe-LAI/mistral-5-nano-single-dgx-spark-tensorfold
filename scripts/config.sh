@@ -33,10 +33,31 @@ if [[ -f "$CONFIG_FILE" ]]; then
 fi
 unset _line _key _value CONFIG_FILE
 
-# Official Mistral 5 Nano checkpoint. The pin is the snapshot used by the
-# dedicated SM12.1 TensorFold NemoChonk backend; override it deliberately.
-MODEL_ID="${MODEL_ID:-mistralai/NemoChonk-Nano-95B-A7B-Preview}"
-MODEL_REVISION="${MODEL_REVISION:-734979ee6f2e51b194a223139ce58b00f7a6dde2}"
+# Official and alternate checkpoints. A config file often contains the official
+# defaults, so CYBER=1 must override those values while preserving custom ones.
+_default_model_id="mistralai/NemoChonk-Nano-95B-A7B-Preview"
+_default_model_revision="734979ee6f2e51b194a223139ce58b00f7a6dde2"
+_cyber_model_id="sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber"
+CYBER="${CYBER:-0}"
+case "$CYBER" in
+  0|1) ;;
+  *) printf 'CYBER must be 0 or 1 (got %s)\n' "$CYBER" >&2; exit 1 ;;
+esac
+export CYBER
+if [[ "$CYBER" == "1" ]]; then
+  if [[ -z "${MODEL_ID:-}" || "$MODEL_ID" == "$_default_model_id" ]]; then
+    MODEL_ID="$_cyber_model_id"
+  fi
+  # The official pin is not valid for the Cyber checkpoint. Following main is
+  # the default; an explicitly supplied non-default revision is preserved.
+  if [[ -z "${MODEL_REVISION:-}" || "$MODEL_REVISION" == "$_default_model_revision" ]]; then
+    MODEL_REVISION=""
+  fi
+else
+  MODEL_ID="${MODEL_ID:-$_default_model_id}"
+  MODEL_REVISION="${MODEL_REVISION:-$_default_model_revision}"
+fi
+unset _default_model_id _default_model_revision _cyber_model_id
 
 # mtp uses the checkpoint's built-in three-token MTP head (recommended default).
 # 0 disables drafting. dflash2 is an experimental external-drafter option.

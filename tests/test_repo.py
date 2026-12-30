@@ -127,6 +127,7 @@ class RepositoryTests(unittest.TestCase):
             env["HOME"] = home
             env.pop("TENSORFOLD_API_KEY", None)
             env.pop("HF_HUB_OFFLINE", None)
+            env.pop("CYBER", None)
             result = subprocess.run(
                 [
                     "bash",
@@ -143,6 +144,50 @@ class RepositoryTests(unittest.TestCase):
                 result.stdout,
                 "mistralai/NemoChonk-Nano-95B-A7B-Preview|mtp|0.0.0.0|18300|1048576|1|16|0",
             )
+
+    def test_cyber_checkpoint_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "model-config.env"
+            config.write_text(
+                "MODEL_ID=mistralai/NemoChonk-Nano-95B-A7B-Preview\n"
+                "MODEL_REVISION=734979ee6f2e51b194a223139ce58b00f7a6dde2\n"
+                "CYBER=1\n"
+                "HOST=127.0.0.1\n"
+                "DRY_RUN=1\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env.update({"HOME": tmp, "MODEL_CONFIG": str(config)})
+            for name in ("MODEL_ID", "MODEL_REVISION", "CYBER"):
+                env.pop(name, None)
+            result = subprocess.run(
+                ["./start.sh"], cwd=ROOT, env=env, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber", result.stdout)
+            self.assertIn("models--sharpe-nl--NemoChonk-Nano-95B-A7B-Preview-Cyber", result.stdout)
+            self.assertIn("(main)", result.stdout)
+
+    def test_cyber_environment_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "model-config.env"
+            config.write_text(
+                "MODEL_ID=mistralai/NemoChonk-Nano-95B-A7B-Preview\n"
+                "MODEL_REVISION=734979ee6f2e51b194a223139ce58b00f7a6dde2\n"
+                "HOST=127.0.0.1\n"
+                "DRY_RUN=1\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env.update({"HOME": tmp, "MODEL_CONFIG": str(config), "CYBER": "1"})
+            for name in ("MODEL_ID", "MODEL_REVISION"):
+                env.pop(name, None)
+            result = subprocess.run(
+                ["./start.sh"], cwd=ROOT, env=env, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber", result.stdout)
+            self.assertIn("(main)", result.stdout)
 
     def test_hf_token_warning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

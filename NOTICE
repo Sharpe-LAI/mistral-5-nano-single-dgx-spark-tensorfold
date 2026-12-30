@@ -18,6 +18,10 @@ Mistral 5 Nano checkpoint
   Mistral 5 Ecosystem Open-Weight License. Weights are downloaded separately
   and are not redistributed in this Git repository.
 
+Optional Cyber checkpoint
+  https://huggingface.co/sharpe-nl/NemoChonk-Nano-95B-A7B-Preview-Cyber
+  Mistral 5 Ecosystem Open-Weight License; downloaded only when CYBER=1.
+
 Optional DFlash2 drafter
   https://huggingface.co/TensorFold/NemoChonk-Nano-95B-A7B-DFlash2
   Mistral 5 Ecosystem Open-Weight License; downloaded only when DRAFTS=dflash2.

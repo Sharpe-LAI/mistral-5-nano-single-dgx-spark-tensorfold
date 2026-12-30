@@ -67,7 +67,7 @@ fi
 
 # The bundle metadata is authoritative for model/cache/image settings.
 export MODEL_CONFIG="$WORK_DIR/offline.env"
-unset HF_CACHE MODEL_ID MODEL_REVISION DRAFTER_ID DRAFTER_REVISION DRAFTS IMAGE TF_REF TF_SM
+unset HF_CACHE MODEL_ID MODEL_REVISION DRAFTER_ID DRAFTER_REVISION DRAFTS IMAGE TF_REF TF_SM CYBER
 source ./scripts/config.sh
 export HF_HUB_OFFLINE=1
 
