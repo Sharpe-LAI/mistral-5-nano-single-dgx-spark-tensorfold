@@ -26,7 +26,6 @@ validation. Model weights are downloaded at runtime and are never stored in Git.
 - [API access](#api-access)
 - [Offline workflow](#offline-workflow)
 - [Benchmarking](#benchmarking)
-- [Measured results](#measured-results)
 - [Validation](#validation)
 - [Troubleshooting](#troubleshooting)
 - [Versioning](#versioning)
@@ -92,14 +91,6 @@ serving, disabled MTP or shortlist, other TensorFold revisions or architectures,
 and custom image names without the benchmark suffix. A stock offline bundle
 keeps its original image. To use a custom image base with the patches, set
 `GB10_PROFILE=bf16-3n-64k-topk` explicitly.
-
-On one GB10 the profile measured **44.56 tok/s for prose and 43.83 tok/s for
-Python** in the [phase 7 comparison](https://github.com/Sharpe-LAI/mistral-5-nano-single-dgx-spark-tensorfold/tree/9cc2bbbf5b274c2127419ce724a739120a3e2e54).
-Stock MTP measured 37.21 and 35.06 tok/s. These are server decode rates,
-taking the lower of two start medians with five 256-token runs per workload.
-The median reasoning token count reached 256 in both workloads. These figures
-measure generation speed and do not establish answer quality or time to a
-complete answer. Even the serial control varied with identical seeds.
 
 ## Uninstall
 
@@ -418,8 +409,7 @@ is verified in this development environment.
 
 Output is Markdown with columns **Concurrency, Aggregate tok/s, Per-stream tok/s, TTFT** for
 decode and **Context, Prefill tok/s, TTFT, Prompt tokens** for prefill. Decode results appear
-in separate Prose and Python tables per engine/MTP configuration. Paste new tables under
-[Measured results](#measured-results).
+in separate Prose and Python tables per engine/MTP configuration.
 
 Useful options:
 
@@ -436,61 +426,6 @@ python3 tools/benchmark.py --label 'My model' --top-k 20 --no-thinking
 repetitions (default 3, median). `--prefill-runs N` sets prefill repetitions (default 1,
 median). `--timeout` sets the per-request timeout. The full default prefill sweep is slow on a
 1M-context model. Start with a smaller `--contexts` list.
-
-## Measured results
-
-The historical tables below predate [GB10 Tree-MTP](#gb10-tree-mtp) and the Python
-workload. Current runs produce separate prose and Python tables, three decode
-repetitions, one prefill repetition and prefill contexts up to 128K by default.
-
-#### Decode (Mistral 5 Nano · tensorfold MTP on, Prose · temp 1 · thinking on · top_k 20)
-
-| Concurrency | Aggregate tok/s | Per-stream tok/s | TTFT |
-|---:|---:|---:|---:|
-| ×1 | 34.5 | 34.5 | 275 ms |
-| ×2 | 49.1 | 24.5 | 667 ms |
-| ×3 | 56.7 | 18.9 | 874 ms |
-| ×4 | 67.4 | 16.9 | 1,061 ms |
-
-#### Prefill (Mistral 5 Nano · tensorfold MTP on)
-
-| Context | Prefill tok/s | TTFT | Prompt tokens |
-|---:|---:|---:|---:|
-| 4K | 1,603.7 | 7.05 s | 11,308 |
-| 8K | 2,376.1 | 9.93 s | 23,596 |
-| 16K | 2,219.8 | 21.70 s | 48,172 |
-| 32K | 1,736.6 | 56.04 s | 97,324 |
-| 64K | 1,152.3 | 169.77 s | 195,628 |
-| 128K | 642.1 | 610.84 s | 392,236 |
-| 256K | 350.2 | 2242.63 s | 785,452 |
-
-#### Decode (Mistral 5 Nano · tensorfold MTP off, Prose · temp 1 · thinking on · top_k 20)
-
-| Concurrency | Aggregate tok/s | Per-stream tok/s | TTFT |
-|---:|---:|---:|---:|
-| ×1 | 25.8 | 25.8 | 388 ms |
-| ×2 | 42.7 | 21.3 | 650 ms |
-| ×3 | 56.2 | 18.7 | 981 ms |
-| ×4 | 65.7 | 16.4 | 1,509 ms |
-
-#### Prefill (Mistral 5 Nano · tensorfold MTP off)
-
-| Context | Prefill tok/s | TTFT | Prompt tokens |
-|---:|---:|---:|---:|
-| 4K | 1,485.2 | 7.61 s | 11,308 |
-| 8K | 1,420.1 | 16.62 s | 23,596 |
-| 16K | 1,274.1 | 37.81 s | 48,172 |
-| 32K | 1,111.0 | 87.60 s | 97,324 |
-| 64K | 768.9 | 254.42 s | 195,628 |
-| 128K | 457.8 | 856.84 s | 392,236 |
-| 256K | 254.4 | 3087.76 s | 785,452 |
-
-Both reports used these measurement notes: measured with `tools/benchmark.py`. Aggregate is
-total completion tokens divided by wall time; per-stream is aggregate divided by concurrency;
-TTFT is the mean time to the first streamed content/reasoning token. Prefill tok/s is prompt
-tokens divided by TTFT. Results use the median of `--runs`. If usage is omitted by a
-compatible server, whitespace token count is a fallback. TensorFold MTP state is selected per
-request; vLLM MTP state must be configured on its endpoint.
 
 ## Validation
 
@@ -513,9 +448,8 @@ python3 tools/check.py --url http://127.0.0.1:18300 \
 for every sampling configuration.
 
 **Validation status:** the offline test suite and dry-run checks pass in the development
-environment. The benchmark results above were supplied from a target run. This development
-environment has no Docker or NVIDIA GPU, so no additional build, download, or serving run is
-claimed here.
+environment. This development environment has no Docker or NVIDIA GPU, so no additional build,
+download, or serving run is claimed here.
 
 ## Troubleshooting
 
